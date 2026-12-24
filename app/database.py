@@ -98,6 +98,15 @@ CREATE TABLE IF NOT EXISTS configuration_history (
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'viewer')),
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -109,6 +118,7 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000;")
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     return conn
@@ -212,7 +222,28 @@ def check_integrity(db_path: Path) -> bool:
         conn.close()
 
 
-def create_backup(db_path: Path, backup_dir: Path, tag: str = "manual") -> Path:
+def daily_backup_exists_for_date(backup_dir: Path, date_compact: str) -> bool:
+    """Return True if a daily backup already exists on disk for the given YYYYMMDD UTC date."""
+    if not backup_dir.is_dir():
+        return False
+    return any(backup_dir.glob(f"biogas_daily_{date_compact}T*.db"))
+
+
+def prune_old_backups(backup_dir: Path, max_backups: int) -> list[str]:
+    """Remove only the oldest .db backups exceeding max_backups when max_backups > 0."""
+    if max_backups <= 0 or not backup_dir.is_dir():
+        return []
+    files = sorted(backup_dir.glob("*.db"), key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    removed: list[str] = []
+    for old_file in files[max_backups:]:
+        old_file.unlink(missing_ok=True)
+        removed.append(old_file.name)
+    return removed
+
+
+def create_backup(
+    db_path: Path, backup_dir: Path, tag: str = "manual", max_backups: int = 0
+) -> Path:
     backup_dir.mkdir(parents=True, exist_ok=True)
     ts_slug = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     dest = backup_dir / f"biogas_{tag}_{ts_slug}.db"
@@ -227,6 +258,8 @@ def create_backup(db_path: Path, backup_dir: Path, tag: str = "manual") -> Path:
 
     if not check_integrity(dest):
         raise RuntimeError(f"Backup integrity check failed for {dest}")
+    if max_backups > 0:
+        prune_old_backups(backup_dir, max_backups)
     return dest
 
 

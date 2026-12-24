@@ -36,7 +36,9 @@ class Settings:
     def __init__(self) -> None:
         _load_dotenv_if_present()
         self.host: str = os.environ.get("BIOGAS_HOST", "0.0.0.0")
-        self.port: int = int(os.environ.get("BIOGAS_PORT", "8000"))
+        port_raw = os.environ.get("PORT") or os.environ.get("BIOGAS_PORT") or "8000"
+        self.port: int = int(port_raw)
+        self.reload: bool = os.environ.get("BIOGAS_RELOAD", "false").lower() == "true"
 
         db_rel = os.environ.get("BIOGAS_DB_PATH", "data/biogas.db")
         self.db_path: Path = self._resolve_path(db_rel)
@@ -67,14 +69,33 @@ class Settings:
         self.daily_backup_enabled: bool = (
             os.environ.get("BIOGAS_DAILY_BACKUP_ENABLED", "true").lower() == "true"
         )
+        self.max_backups: int = int(os.environ.get("BIOGAS_MAX_BACKUPS", "30"))
+        self.auth_secret: str = os.environ.get("BIOGAS_AUTH_SECRET", "").strip()
+        self.session_ttl_hours: int = int(os.environ.get("BIOGAS_SESSION_TTL_HOURS", "24"))
+
+        raw_docs = os.environ.get("BIOGAS_DOCS_ENABLED", "").strip().lower()
+        if raw_docs in ("true", "1", "yes"):
+            self.docs_enabled: bool = True
+        elif raw_docs in ("false", "0", "no"):
+            self.docs_enabled: bool = False
+        else:
+            is_prod = bool(
+                os.environ.get("RENDER")
+                or os.environ.get("PORT")
+                or os.environ.get("BIOGAS_ENV", "").strip().lower() == "production"
+            )
+            self.docs_enabled = not is_prod
 
         raw_origins = os.environ.get(
             "BIOGAS_CORS_ORIGINS",
             "http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:5173,http://localhost:5173",
         )
+        # Reject unrestricted wildcard origins ('*') for browser security
         self.cors_origins: list[str] = [
-            o.strip() for o in raw_origins.split(",") if o.strip()
+            o.strip() for o in raw_origins.split(",") if o.strip() and o.strip() != "*"
         ]
+        raw_regex = os.environ.get("BIOGAS_CORS_ORIGIN_REGEX", "").strip()
+        self.cors_origin_regex: str | None = raw_regex or None
 
     @staticmethod
     def _resolve_path(raw: str) -> Path:

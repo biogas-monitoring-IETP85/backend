@@ -1,31 +1,34 @@
 # Biogas Monitoring Backend
 
-FastAPI backend, SQLite persistence, analytics, rule-based alerting, simulator tools, and CSV/backup utilities for the **Real-Time Biogas Quality Monitoring and H₂S Removal** system (AASTU Group 85, IETP4115).
+FastAPI backend, SQLite persistence, role-based user authentication, analytics, rule-based alerting, simulator tools, and CSV/backup utilities for the **Real-Time Biogas Quality Monitoring and H₂S Removal** system (AASTU Group 85, IETP4115).
 
-> **Note:** Hardware sensors, ESP32 pin assignments, and calibration curves remain subject to Software 1 / Electrical / Chemical Engineering sign-off. All current automated and simulator checks validate the backend contract using `simulated` and `replay` payloads rather than live hardware.
+> **Note:** Hardware sensors, ESP32 pin assignments, and calibration curves remain subject to Software 1 / Electrical / Chemical Engineering sign-off. Current automated and simulator checks validate the backend contract using `simulated` and `replay` payloads rather than live hardware.
 
-## Directory Structure
+## Runtime & Directory Structure
+
+- **Python Runtime:** `3.12.9` (pinned in `.python-version` for Render)
 
 ```text
 backend/
-├── app/               # FastAPI application, API routes, validation, analytics, alerts, DB
+├── app/               # FastAPI app, routes, auth, validation, analytics, alerts, DB
 ├── contracts/         # Shared data dictionary (data_dictionary.json) & API contract
 ├── simulator/         # Synthetic generator & JSONL replay CLI tools
-├── scripts/           # SQLite backup and restore CLI utility
-├── tests/             # Automated pytest API and service tests
+├── scripts/           # Admin setup (create_admin.py) & SQLite backup/restore utility
+├── tests/             # Automated pytest API, auth/RBAC, and service tests
 ├── docs/              # Dependency register and test plan
 ├── data/              # Local SQLite database (gitignored)
 ├── backups/           # Verified SQLite backup snapshots (gitignored)
-├── main.py            # Local ASGI runner (`python main.py`)
+├── .python-version    # Pins Python 3.12.9
+├── main.py            # ASGI runner (`python main.py`)
 ├── pytest.ini
 ├── requirements.txt
 ├── .env.example
 └── .gitignore
 ```
 
-## First-Time Setup
+## First-Time Local Setup
 
-1. Copy `.env.example` to `.env` inside `backend/` and set real keys in `BIOGAS_DEVICE_KEYS` (never commit `.env`):
+1. Copy `.env.example` to `.env` inside `backend/`, set `BIOGAS_DEVICE_KEYS`, and set a strong random `BIOGAS_AUTH_SECRET` (never commit `.env`):
    ```bat
    copy .env.example .env
    ```
@@ -35,53 +38,67 @@ backend/
    .venv\Scripts\activate
    pip install -r requirements.txt
    ```
+3. Create the **one-time initial Admin account** (prompts interactively for name, email, and hidden password; prevents duplicate initial Admins):
+   ```bat
+   python scripts\create_admin.py
+   ```
 
-## Configuration (`.env`)
+## Authentication & Role Permissions
 
-- `BIOGAS_HOST` / `BIOGAS_PORT`: Server bind address and port (default `0.0.0.0:8000`).
-- `BIOGAS_DB_PATH`: SQLite file path relative to `backend/` or absolute (default `data/biogas.db`).
-- `BIOGAS_BACKUP_DIR`: Backup directory relative to `backend/` or absolute (default `backups`).
-- `FRONTEND_DIST_DIR`: Path to the built frontend static directory (`../frontend/dist` by default when `backend/` and `frontend/` are sibling folders; set to blank to disable static serving when deployed as an API-only service).
-- `BIOGAS_DEVICE_KEYS`: JSON map of authorized `device_id` -> `X-API-Key` values.
-- `BIOGAS_CORS_ORIGINS`: Comma-separated allowed frontend origins for separate dev/production hosting.
+- **Viewer Self-Registration (`POST /api/v1/auth/register`):** Anyone can register as a `viewer` using full name, email, and password (minimum 8 chars with letters and numbers). Public registration always assigns `role="viewer"` and rejects duplicate emails.
+- **Shared Login (`POST /api/v1/auth/login`):** Both `admin` and `viewer` log in with email and password; the backend verifies salted `scrypt` password hashes and determines the user's authoritative role from SQLite.
+- **Viewer Permissions (Read-Only):** View dashboard KPIs, historical charts, alerts, feed/manual logs, configuration summary, daily/weekly/test-run reports, and CSV exports.
+- **Admin Permissions:** All Viewer permissions plus updating configuration (`PUT /api/v1/config`), logging feed events/manual readings (`POST /api/v1/feed-events`, `POST /api/v1/manual-readings`), viewing rejected payloads (`GET /api/v1/rejected`), and creating/restoring backups (`GET/POST /api/v1/backups*`).
+- **ESP32 Device Ingestion (`POST /api/v1/readings`):** Remains completely independent of human login and uses `X-API-Key` matched against `BIOGAS_DEVICE_KEYS`.
 
-## Running the Backend
+## Local Development Startup
 
 From `backend/`:
 ```bat
-python main.py
-```
-Or explicitly with Uvicorn:
-```bat
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
+Or run `python main.py` (uses `BIOGAS_HOST`, `$PORT` or `BIOGAS_PORT` defaulting to `8000`, and `BIOGAS_RELOAD` defaulting to `false`).
 
-### Frontend Integration
-- **Development mode**: Run the Vite dev server inside `../frontend` (`npm run dev` on port `3000`); Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
-- **Single-port production serving**: Build the frontend inside `../frontend` (`npm run build`), then start `backend/main.py`. When `FRONTEND_DIST_DIR` resolves to an existing directory (default `../frontend/dist`), FastAPI mounts it at `/` while serving API routes under `/api/v1/*`.
-- **API-only / separate deployment**: Leave `FRONTEND_DIST_DIR=` empty (or deploy `backend/` standalone without a sibling `frontend/dist/`) and configure `BIOGAS_CORS_ORIGINS` with your frontend origin.
+## Render Production Deployment
+
+- **Python Version:** `3.12.9` (`.python-version`)
+- **Build Command:** `pip install -r requirements.txt`
+- **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- **Health Check Path:** `/api/v1/health` *(Note: `GET /` also returns HTTP `200` JSON when `FRONTEND_DIST_DIR` is empty or absent)*
+- **Persistent Disk Mount Path:** `/var/data` *(Required for SQLite readings, user accounts, and backups to persist across deploys)*
+- **Initial Render Admin Setup:** After first deploy with `/var/data` mounted, open **Render → Shell** once and run `python scripts/create_admin.py`.
+
+### Render Environment Variables
+
+| Variable | Recommended Value | Notes |
+|---|---|---|
+| `PYTHON_VERSION` | `3.12.9` | Matches `.python-version` |
+| `BIOGAS_HOST` | `0.0.0.0` | Bind interface |
+| `BIOGAS_DB_PATH` | `/var/data/biogas.db` | Stored on Render Persistent Disk |
+| `BIOGAS_BACKUP_DIR` | `/var/data/backups` | Stored on Render Persistent Disk |
+| `BIOGAS_MAX_BACKUPS` | `30` | Prunes oldest `.db` backups beyond limit; prevents duplicate daily backups across restarts |
+| `FRONTEND_DIST_DIR` | *(empty)* | Disables static frontend mounting on API-only Render deployment |
+| `BIOGAS_AUTH_SECRET` | `<strong-random-secret>` | HMAC signing key for user login tokens |
+| `BIOGAS_SESSION_TTL_HOURS` | `24` | Login token lifetime in hours |
+| `BIOGAS_DOCS_ENABLED` | `false` | Disables `/docs`, `/redoc`, and `/openapi.json` in production (auto-enabled locally) |
+| `BIOGAS_DEVICE_KEYS` | `{"DIG-01":"<strong-key>","SIM-01":"<strong-key>"}` | Device ingestion `X-API-Key` mapping for `POST /api/v1/readings` |
+| `BIOGAS_CORS_ORIGINS` | `https://<your-vercel-app>.vercel.app,http://localhost:3000` | Explicit allowed browser origins (`*` rejected; `allow_credentials=False`) |
+| `BIOGAS_CORS_ORIGIN_REGEX` | *(optional)* | Optional safe regex for preview origins |
+| `BIOGAS_DAILY_BACKUP_ENABLED` | `true` | Runs verified online SQLite backup once per UTC day |
+| `BIOGAS_INTERNET_CHECK_ENABLED` | `false` | Keep `false` on cloud/offline servers |
 
 ## Automated Tests
 
 From `backend/`:
 ```bat
-pytest
+pytest -p no:cacheprovider -v
 ```
-Notice that `tests/test_api_and_services.py` tests API endpoints, validation, alerts, mode isolation (`real` / `simulated` / `replay`), analytics, backups, and simulator modules in isolation using temporary SQLite databases.
 
 ## Simulator & Replay Tools (Non-Hardware Testing)
 
-With the backend running on `http://127.0.0.1:8000`, run from `backend/` (uses `SIM-01` key from `backend/.env`, `BIOGAS_SIM_API_KEY`, or `--api-key`):
+Run from `backend/` against a local or deployed backend URL (`--url`):
 ```bat
 python simulator\generate.py --scenario normal --count 15
 python simulator\replay.py
 ```
-Available `--scenario` options in `simulator/generate.py`: `normal`, `fault`, `temp_high`, `delay`, `unsynced`, `warmup`. All generated records are strictly tagged `simulated` or `replay` so they never mix with `real` device data.
-
-## SQLite Backups
-
-From `backend/`:
-```bat
-python scripts\backup_tool.py backup --tag manual
-python scripts\backup_tool.py restore backups\<backup-file>.db
-```
+Available `--scenario` options in `simulator/generate.py`: `normal`, `warmup`, `sensor_disconnect`, `dropout_backlog`, `out_of_range`, `duplicate`, `invalid_payload`, `transmission_stop`.

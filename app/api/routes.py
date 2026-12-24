@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any, Generator, Optional
 
 import httpx
-from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from ..config import Settings, get_settings
+from ..config import Settings
 from ..database import (
     create_backup,
     get_all_config,
@@ -20,7 +20,14 @@ from ..database import (
     update_config_values,
     utc_now_iso,
 )
-from ..schemas import ConfigUpdateRequest, DataSource, FeedEventCreate, ManualReadingCreate
+from ..schemas import (
+    ConfigUpdateRequest,
+    DataSource,
+    FeedEventCreate,
+    LoginRequest,
+    ManualReadingCreate,
+    RegisterRequest,
+)
 from ..services.alerts import evaluate_all_devices_offline_and_invalid, update_internet_lost_alert
 from ..services.analytics import (
     STATUS_WARMING_UP,
@@ -33,6 +40,20 @@ from ..services.analytics import (
     decode_status_bits,
     detect_gaps,
     parse_utc,
+)
+from ..services.auth import (
+    authenticate_user,
+    check_auth_rate_limit,
+    clear_auth_failures,
+    create_access_token,
+    get_current_auth,
+    get_current_user,
+    get_signing_secret,
+    normalize_email,
+    record_auth_failure,
+    register_viewer_user,
+    require_admin,
+    revoke_token,
 )
 from ..services.ingestion import AuthError, ingest_readings
 from ..services.reports import build_summary_report, build_test_run_report, export_readings_csv
@@ -75,6 +96,73 @@ def health_check(request: Request, conn: sqlite3.Connection = Depends(get_db)) -
     }
 
 
+@router.post("/auth/register", status_code=201)
+def auth_register(
+    payload: RegisterRequest,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"register:{client_ip}"
+    check_auth_rate_limit(rate_key, max_attempts=10, window_s=300)
+
+    if payload.password != payload.confirm_password:
+        record_auth_failure(rate_key)
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+
+    try:
+        user = register_viewer_user(conn, payload.full_name, payload.email, payload.password)
+    except LookupError as exc:
+        record_auth_failure(rate_key)
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        record_auth_failure(rate_key)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {"user": user}
+
+
+@router.post("/auth/login")
+def auth_login(
+    payload: LoginRequest,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"login:{client_ip}:{normalize_email(payload.email)}"
+    check_auth_rate_limit(rate_key, max_attempts=8, window_s=300)
+
+    user = authenticate_user(conn, payload.email, payload.password)
+    if user is None:
+        record_auth_failure(rate_key)
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    clear_auth_failures(rate_key)
+    token, exp = create_access_token(
+        user, get_signing_secret(settings), ttl_hours=settings.session_ttl_hours
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": datetime.fromtimestamp(exp, tz=timezone.utc)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "user": user,
+    }
+
+
+@router.post("/auth/logout")
+def auth_logout(auth: dict[str, Any] = Depends(get_current_auth)) -> dict[str, str]:
+    revoke_token(auth["token_payload"])
+    return {"status": "ok"}
+
+
+@router.get("/auth/me")
+def auth_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return {"user": user}
+
+
 @router.post("/readings")
 async def post_readings(
     request: Request,
@@ -109,7 +197,7 @@ async def post_readings(
         )
 
 
-@router.get("/dashboard/current")
+@router.get("/dashboard/current", dependencies=[Depends(get_current_user)])
 def get_dashboard_current(
     request: Request,
     data_source: DataSource = Query(default="real"),
@@ -231,7 +319,7 @@ def get_dashboard_current(
     }
 
 
-@router.get("/readings/history")
+@router.get("/readings/history", dependencies=[Depends(get_current_user)])
 def get_readings_history(
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
@@ -275,7 +363,7 @@ def get_readings_history(
     }
 
 
-@router.get("/alerts")
+@router.get("/alerts", dependencies=[Depends(get_current_user)])
 def get_alerts(
     data_source: DataSource = Query(default="real"),
     include_cleared: bool = Query(default=True),
@@ -299,7 +387,7 @@ def get_alerts(
     return {"data_source": data_source, "alerts": [dict(r) for r in rows]}
 
 
-@router.get("/rejected")
+@router.get("/rejected", dependencies=[Depends(require_admin)])
 def get_rejected_messages(
     limit: int = Query(default=50, ge=1, le=500),
     conn: sqlite3.Connection = Depends(get_db),
@@ -310,7 +398,7 @@ def get_rejected_messages(
     return {"rejected_messages": [dict(r) for r in rows]}
 
 
-@router.get("/feed-events")
+@router.get("/feed-events", dependencies=[Depends(get_current_user)])
 def list_feed_events(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     rows = conn.execute(
         "SELECT * FROM feed_events ORDER BY event_time DESC, id DESC"
@@ -318,7 +406,7 @@ def list_feed_events(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, An
     return {"feed_events": [dict(r) for r in rows]}
 
 
-@router.post("/feed-events", status_code=201)
+@router.post("/feed-events", status_code=201, dependencies=[Depends(require_admin)])
 def create_feed_event(
     payload: FeedEventCreate, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict[str, Any]:
@@ -349,7 +437,7 @@ def create_feed_event(
     return {"feed_event": dict(row)}
 
 
-@router.get("/manual-readings")
+@router.get("/manual-readings", dependencies=[Depends(get_current_user)])
 def list_manual_readings(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     rows = conn.execute(
         "SELECT * FROM manual_readings ORDER BY recorded_at DESC, id DESC"
@@ -357,7 +445,7 @@ def list_manual_readings(conn: sqlite3.Connection = Depends(get_db)) -> dict[str
     return {"manual_readings": [dict(r) for r in rows]}
 
 
-@router.post("/manual-readings", status_code=201)
+@router.post("/manual-readings", status_code=201, dependencies=[Depends(require_admin)])
 def create_manual_reading(
     payload: ManualReadingCreate, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict[str, Any]:
@@ -392,7 +480,7 @@ def create_manual_reading(
     return {"manual_reading": dict(row)}
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(get_current_user)])
 def get_configuration(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
     history = [
         dict(r)
@@ -403,7 +491,7 @@ def get_configuration(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, A
     return {"config": get_all_config(conn), "history": history}
 
 
-@router.put("/config")
+@router.put("/config", dependencies=[Depends(require_admin)])
 def put_configuration(
     payload: ConfigUpdateRequest, conn: sqlite3.Connection = Depends(get_db)
 ) -> dict[str, Any]:
@@ -411,7 +499,7 @@ def put_configuration(
     return {"config": updated}
 
 
-@router.get("/reports/summary")
+@router.get("/reports/summary", dependencies=[Depends(get_current_user)])
 def get_summary_report(
     data_source: DataSource = Query(default="real"),
     period: str = Query(default="daily", pattern="^(daily|weekly)$"),
@@ -421,7 +509,7 @@ def get_summary_report(
     return build_summary_report(conn, data_source, period=period, anchor_date=date)
 
 
-@router.get("/reports/test-run")
+@router.get("/reports/test-run", dependencies=[Depends(get_current_user)])
 def get_test_run_report(
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
@@ -431,7 +519,7 @@ def get_test_run_report(
     return build_test_run_report(conn, data_source, start_iso=start, end_iso=end)
 
 
-@router.get("/export/csv")
+@router.get("/export/csv", dependencies=[Depends(get_current_user)])
 def get_export_csv(
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
@@ -447,7 +535,7 @@ def get_export_csv(
     )
 
 
-@router.get("/backups")
+@router.get("/backups", dependencies=[Depends(require_admin)])
 def list_backups(request: Request) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
     settings.backup_dir.mkdir(parents=True, exist_ok=True)
@@ -467,17 +555,22 @@ def list_backups(request: Request) -> dict[str, Any]:
     }
 
 
-@router.post("/backups")
+@router.post("/backups", dependencies=[Depends(require_admin)])
 def trigger_backup(
     request: Request,
     tag: str = Query(default="manual", pattern="^(manual|daily|pre_demo)$"),
 ) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
-    dest = create_backup(settings.db_path, settings.backup_dir, tag=tag)
+    dest = create_backup(
+        settings.db_path,
+        settings.backup_dir,
+        tag=tag,
+        max_backups=settings.max_backups,
+    )
     return {"status": "ok", "backup_file": dest.name, "integrity_verified": True}
 
 
-@router.post("/backups/restore")
+@router.post("/backups/restore", dependencies=[Depends(require_admin)])
 def trigger_restore(
     request: Request,
     filename: str = Query(min_length=1),
