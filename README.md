@@ -66,7 +66,8 @@ Or run `python main.py` (uses `BIOGAS_HOST`, `$PORT` or `BIOGAS_PORT` defaulting
 - **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 - **Health Check Path:** `/api/v1/health` *(Note: `GET /` also returns HTTP `200` JSON when `FRONTEND_DIST_DIR` is empty or absent)*
 - **Persistent Disk Mount Path:** `/var/data` *(Required for SQLite readings, user accounts, and backups to persist across deploys)*
-- **Initial Render Admin Setup:** After first deploy with `/var/data` mounted, open **Render → Shell** once and run `python scripts/create_admin.py`.
+- **Initial Render Admin Setup (No Shell / Render Free):** Set `BIOGAS_INITIAL_ADMIN_EMAIL` and `BIOGAS_INITIAL_ADMIN_PASSWORD` temporarily in Render Environment Variables before starting/redeploying. On startup, the backend checks SQLite and creates the initial Admin once only if no Admin account exists yet; once you log in and confirm it works, **remove both variables from Render**.
+- **Initial Admin Setup (With Shell Access):** In local setups or environments with Shell access, `python scripts/create_admin.py` remains available and prompts interactively for name, email, and hidden password.
 
 ### Render Environment Variables
 
@@ -80,6 +81,8 @@ Or run `python main.py` (uses `BIOGAS_HOST`, `$PORT` or `BIOGAS_PORT` defaulting
 | `FRONTEND_DIST_DIR` | *(empty)* | Disables static frontend mounting on API-only Render deployment |
 | `BIOGAS_AUTH_SECRET` | `<strong-random-secret>` | HMAC signing key for user login tokens |
 | `BIOGAS_SESSION_TTL_HOURS` | `24` | Login token lifetime in hours |
+| `BIOGAS_INITIAL_ADMIN_EMAIL` | *(optional, temporary)* | One-time startup bootstrap email when no Admin exists (remove after setup) |
+| `BIOGAS_INITIAL_ADMIN_PASSWORD` | *(optional, temporary)* | One-time startup bootstrap password when no Admin exists (remove after setup) |
 | `BIOGAS_DOCS_ENABLED` | `false` | Disables `/docs`, `/redoc`, and `/openapi.json` in production (auto-enabled locally) |
 | `BIOGAS_DEVICE_KEYS` | `{"DIG-01":"<strong-key>","SIM-01":"<strong-key>"}` | Device ingestion `X-API-Key` mapping for `POST /api/v1/readings` |
 | `BIOGAS_CORS_ORIGINS` | `https://<your-vercel-app>.vercel.app,http://localhost:3000` | Explicit allowed browser origins (`*` rejected; `allow_credentials=False`) |

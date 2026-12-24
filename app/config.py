@@ -72,6 +72,8 @@ class Settings:
         self.max_backups: int = int(os.environ.get("BIOGAS_MAX_BACKUPS", "30"))
         self.auth_secret: str = os.environ.get("BIOGAS_AUTH_SECRET", "").strip()
         self.session_ttl_hours: int = int(os.environ.get("BIOGAS_SESSION_TTL_HOURS", "24"))
+        self.initial_admin_email: str = os.environ.get("BIOGAS_INITIAL_ADMIN_EMAIL", "").strip()
+        self.initial_admin_password: str = os.environ.get("BIOGAS_INITIAL_ADMIN_PASSWORD", "")
 
         raw_docs = os.environ.get("BIOGAS_DOCS_ENABLED", "").strip().lower()
         if raw_docs in ("true", "1", "yes"):

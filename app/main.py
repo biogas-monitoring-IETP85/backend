@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from .api.routes import router as api_router
 from .config import Settings, get_settings
 from .database import create_backup, daily_backup_exists_for_date, init_db
+from .services.auth import bootstrap_initial_admin
 
 
 async def _daily_backup_loop(settings: Settings) -> None:
@@ -44,6 +45,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         init_db(cfg.db_path)
+        bootstrap_initial_admin(cfg)
         task = None
         if cfg.daily_backup_enabled:
             task = asyncio.create_task(_daily_backup_loop(cfg))
