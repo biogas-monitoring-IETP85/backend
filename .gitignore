@@ -1,0 +1,22 @@
+# Environment & secrets
+.env
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Local SQLite database & backups
+data/*.db
+data/*.db-*
+backups/*.db
+backups/*.zip
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

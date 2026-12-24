@@ -1,0 +1,493 @@
+"""FastAPI routes for device ingestion, dashboard views, manual entries, reports, and backups."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Generator, Optional
+
+import httpx
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from ..config import Settings, get_settings
+from ..database import (
+    create_backup,
+    get_all_config,
+    get_connection,
+    restore_backup,
+    update_config_values,
+    utc_now_iso,
+)
+from ..schemas import ConfigUpdateRequest, DataSource, FeedEventCreate, ManualReadingCreate
+from ..services.alerts import evaluate_all_devices_offline_and_invalid, update_internet_lost_alert
+from ..services.analytics import (
+    STATUS_WARMING_UP,
+    compute_1h_temp_rate_of_change,
+    compute_6h_temp_trend,
+    compute_daily_gas_estimate,
+    compute_days_since_feeding,
+    compute_led_state,
+    compute_retention_countdown,
+    decode_status_bits,
+    detect_gaps,
+    parse_utc,
+)
+from ..services.ingestion import AuthError, ingest_readings
+from ..services.reports import build_summary_report, build_test_run_report, export_readings_csv
+from ..services.validation import PayloadValidationError
+
+router = APIRouter(prefix="/api/v1")
+
+
+def get_db(request: Request) -> Generator[sqlite3.Connection, None, None]:
+    settings: Settings = request.app.state.settings
+    conn = get_connection(settings.db_path)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _check_internet(settings: Settings) -> Optional[bool]:
+    if not settings.internet_check_enabled:
+        return None
+    try:
+        with httpx.Client(timeout=2.0) as client:
+            resp = client.get(settings.internet_check_url)
+            return resp.status_code < 500
+    except Exception:
+        return False
+
+
+@router.get("/health")
+def health_check(request: Request, conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    internet_ok = _check_internet(settings)
+    if internet_ok is not None:
+        update_internet_lost_alert(conn, internet_ok)
+    return {
+        "status": "ok",
+        "server_time_utc": utc_now_iso(),
+        "internet_check_enabled": settings.internet_check_enabled,
+        "internet_connected": internet_ok,
+    }
+
+
+@router.post("/readings")
+async def post_readings(
+    request: Request,
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> JSONResponse:
+    settings: Settings = request.app.state.settings
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "rejected",
+                "reason_code": "E_SCHEMA",
+                "detail": "Malformed JSON body",
+            },
+        )
+
+    try:
+        result = ingest_readings(conn, settings, body, x_api_key)
+        return JSONResponse(status_code=200, content=result)
+    except AuthError as exc:
+        return JSONResponse(
+            status_code=401,
+            content={"status": "unauthorized", "reason_code": "E_AUTH", "detail": str(exc)},
+        )
+    except PayloadValidationError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"status": "rejected", "reason_code": exc.reason_code, "detail": exc.detail},
+        )
+
+
+@router.get("/dashboard/current")
+def get_dashboard_current(
+    request: Request,
+    data_source: DataSource = Query(default="real"),
+    device_id: Optional[str] = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    now_utc = datetime.now(timezone.utc)
+    evaluate_all_devices_offline_and_invalid(conn, data_source, now_utc=now_utc)
+    internet_ok = _check_internet(settings)
+    if internet_ok is not None:
+        update_internet_lost_alert(conn, internet_ok, data_source=data_source)
+
+    config = get_all_config(conn)
+    reporting_s = int(config.get("reporting_interval_s") or 300)
+    offline_mult = int(config.get("offline_intervals_threshold") or 3)
+
+    if device_id:
+        latest_row = conn.execute(
+            """
+            SELECT * FROM readings
+            WHERE data_source = ? AND device_id = ?
+            ORDER BY effective_ts DESC, seq DESC
+            LIMIT 1
+            """,
+            (data_source, device_id),
+        ).fetchone()
+    else:
+        latest_row = conn.execute(
+            """
+            SELECT * FROM readings
+            WHERE data_source = ?
+            ORDER BY effective_ts DESC, seq DESC
+            LIMIT 1
+            """,
+            (data_source,),
+        ).fetchone()
+
+    latest = dict(latest_row) if latest_row else None
+    active_device = latest["device_id"] if latest else (device_id or "DIG-01")
+
+    # Fetch recent readings for 6h trend & 1h RoC
+    history_rows = conn.execute(
+        """
+        SELECT * FROM readings
+        WHERE data_source = ? AND device_id = ?
+        ORDER BY effective_ts ASC, seq ASC
+        """,
+        (data_source, active_device),
+    ).fetchall()
+    history = [dict(r) for r in history_rows]
+
+    offline = True
+    last_message_age_s: Optional[int] = None
+    if latest:
+        rx_dt = parse_utc(latest["received_at"])
+        last_message_age_s = max(0, int((now_utc - rx_dt).total_seconds()))
+        offline = last_message_age_s > (reporting_s * offline_mult)
+
+    active_alerts = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT * FROM alerts
+            WHERE data_source = ? AND status = 'active'
+            ORDER BY start_time DESC
+            """,
+            (data_source,),
+        ).fetchall()
+    ]
+
+    has_critical_alert = any(
+        a["alert_type"] in ("sensor_disconnected", "temp_out_of_range", "invalid_data")
+        for a in active_alerts
+    )
+
+    decoded_bits = decode_status_bits(latest["status"]) if latest else []
+    warming_up = bool(latest and (latest["status"] & STATUS_WARMING_UP) != 0)
+    led_state = (
+        compute_led_state(latest["status"], offline, has_critical_alert)
+        if latest
+        else "WARNING"
+    )
+
+    latest_feed = conn.execute(
+        "SELECT * FROM feed_events ORDER BY event_time DESC, id DESC LIMIT 1"
+    ).fetchone()
+    latest_manual_gas = conn.execute(
+        """
+        SELECT * FROM manual_readings
+        WHERE reading_type = 'gas_bag_volume'
+        ORDER BY recorded_at DESC, id DESC
+        LIMIT 1
+        """
+    ).fetchone()
+
+    return {
+        "data_source": data_source,
+        "server_time_utc": utc_now_iso(),
+        "device_id": active_device,
+        "has_messages": latest is not None,
+        "offline": offline,
+        "last_message_age_s": last_message_age_s,
+        "led_state": led_state,
+        "latest_reading": latest,
+        "decoded_status": decoded_bits,
+        "gas_warming_up": warming_up,
+        "temp_trend_6h": compute_6h_temp_trend(history, reporting_s),
+        "temp_rate_of_change_1h": compute_1h_temp_rate_of_change(history, reporting_s),
+        "daily_gas_estimate": compute_daily_gas_estimate(config),
+        "manual_gas_bag": dict(latest_manual_gas) if latest_manual_gas else None,
+        "retention_countdown": compute_retention_countdown(config, now_utc),
+        "days_since_feeding": compute_days_since_feeding(
+            dict(latest_feed) if latest_feed else None, now_utc
+        ),
+        "active_alerts": active_alerts,
+        "internet_connected": internet_ok,
+        "config": config,
+    }
+
+
+@router.get("/readings/history")
+def get_readings_history(
+    data_source: DataSource = Query(default="real"),
+    start: Optional[str] = Query(default=None),
+    end: Optional[str] = Query(default=None),
+    device_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=2000, ge=1, le=20000),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    clauses = ["data_source = ?"]
+    params: list[Any] = [data_source]
+    if device_id:
+        clauses.append("device_id = ?")
+        params.append(device_id)
+    if start:
+        clauses.append("effective_ts >= ?")
+        params.append(start)
+    if end:
+        clauses.append("effective_ts <= ?")
+        params.append(end)
+
+    rows = conn.execute(
+        f"""
+        SELECT * FROM readings
+        WHERE {' AND '.join(clauses)}
+        ORDER BY effective_ts ASC, seq ASC
+        LIMIT ?
+        """,
+        (*params, limit),
+    ).fetchall()
+    readings = [dict(r) for r in rows]
+    config = get_all_config(conn)
+    reporting_s = int(config.get("reporting_interval_s") or 300)
+    gaps = detect_gaps(readings, reporting_s)
+
+    return {
+        "data_source": data_source,
+        "count": len(readings),
+        "reporting_interval_s": reporting_s,
+        "readings": readings,
+        "gaps": gaps,
+    }
+
+
+@router.get("/alerts")
+def get_alerts(
+    data_source: DataSource = Query(default="real"),
+    include_cleared: bool = Query(default=True),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    evaluate_all_devices_offline_and_invalid(conn, data_source)
+    if include_cleared:
+        rows = conn.execute(
+            "SELECT * FROM alerts WHERE data_source = ? ORDER BY start_time DESC, id DESC",
+            (data_source,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM alerts
+            WHERE data_source = ? AND status = 'active'
+            ORDER BY start_time DESC, id DESC
+            """,
+            (data_source,),
+        ).fetchall()
+    return {"data_source": data_source, "alerts": [dict(r) for r in rows]}
+
+
+@router.get("/rejected")
+def get_rejected_messages(
+    limit: int = Query(default=50, ge=1, le=500),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT * FROM rejected_messages ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+    return {"rejected_messages": [dict(r) for r in rows]}
+
+
+@router.get("/feed-events")
+def list_feed_events(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT * FROM feed_events ORDER BY event_time DESC, id DESC"
+    ).fetchall()
+    return {"feed_events": [dict(r) for r in rows]}
+
+
+@router.post("/feed-events", status_code=201)
+def create_feed_event(
+    payload: FeedEventCreate, conn: sqlite3.Connection = Depends(get_db)
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    event_time = payload.event_time or now
+    cur = conn.execute(
+        """
+        INSERT INTO feed_events (event_time, event_type, feed_mass_kg, description, operator, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event_time,
+            payload.event_type,
+            payload.feed_mass_kg,
+            payload.description,
+            payload.operator,
+            now,
+        ),
+    )
+    if payload.event_type == "seeding":
+        update_config_values(conn, {"seeding_date": event_time}, payload.operator)
+    if payload.feed_mass_kg is not None:
+        update_config_values(conn, {"feed_mass_kg": payload.feed_mass_kg}, payload.operator)
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM feed_events WHERE id = ?", (cur.lastrowid,)
+    ).fetchone()
+    return {"feed_event": dict(row)}
+
+
+@router.get("/manual-readings")
+def list_manual_readings(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    rows = conn.execute(
+        "SELECT * FROM manual_readings ORDER BY recorded_at DESC, id DESC"
+    ).fetchall()
+    return {"manual_readings": [dict(r) for r in rows]}
+
+
+@router.post("/manual-readings", status_code=201)
+def create_manual_reading(
+    payload: ManualReadingCreate, conn: sqlite3.Connection = Depends(get_db)
+) -> dict[str, Any]:
+    now = utc_now_iso()
+    recorded_at = payload.recorded_at or now
+    default_units = {
+        "gas_bag_volume": "L",
+        "manual_temp": "degC",
+        "manual_ph": "pH",
+        "daily_log": "note",
+    }
+    unit = payload.unit or default_units[payload.reading_type]
+    cur = conn.execute(
+        """
+        INSERT INTO manual_readings (recorded_at, reading_type, value, unit, operator, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            recorded_at,
+            payload.reading_type,
+            payload.value,
+            unit,
+            payload.operator,
+            payload.notes,
+            now,
+        ),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM manual_readings WHERE id = ?", (cur.lastrowid,)
+    ).fetchone()
+    return {"manual_reading": dict(row)}
+
+
+@router.get("/config")
+def get_configuration(conn: sqlite3.Connection = Depends(get_db)) -> dict[str, Any]:
+    history = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM configuration_history ORDER BY id DESC LIMIT 50"
+        ).fetchall()
+    ]
+    return {"config": get_all_config(conn), "history": history}
+
+
+@router.put("/config")
+def put_configuration(
+    payload: ConfigUpdateRequest, conn: sqlite3.Connection = Depends(get_db)
+) -> dict[str, Any]:
+    updated = update_config_values(conn, payload.updates, payload.updated_by)
+    return {"config": updated}
+
+
+@router.get("/reports/summary")
+def get_summary_report(
+    data_source: DataSource = Query(default="real"),
+    period: str = Query(default="daily", pattern="^(daily|weekly)$"),
+    date: Optional[str] = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    return build_summary_report(conn, data_source, period=period, anchor_date=date)
+
+
+@router.get("/reports/test-run")
+def get_test_run_report(
+    data_source: DataSource = Query(default="real"),
+    start: Optional[str] = Query(default=None),
+    end: Optional[str] = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    return build_test_run_report(conn, data_source, start_iso=start, end_iso=end)
+
+
+@router.get("/export/csv")
+def get_export_csv(
+    data_source: DataSource = Query(default="real"),
+    start: Optional[str] = Query(default=None),
+    end: Optional[str] = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_db),
+) -> Response:
+    csv_text = export_readings_csv(conn, data_source, start_iso=start, end_iso=end)
+    filename = f"biogas_{data_source}_export.csv"
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/backups")
+def list_backups(request: Request) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    settings.backup_dir.mkdir(parents=True, exist_ok=True)
+    files = sorted(settings.backup_dir.glob("*.db"), reverse=True)
+    return {
+        "backups": [
+            {
+                "filename": f.name,
+                "size_bytes": f.stat().st_size,
+                "modified_at": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z"),
+            }
+            for f in files
+        ]
+    }
+
+
+@router.post("/backups")
+def trigger_backup(
+    request: Request,
+    tag: str = Query(default="manual", pattern="^(manual|daily|pre_demo)$"),
+) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    dest = create_backup(settings.db_path, settings.backup_dir, tag=tag)
+    return {"status": "ok", "backup_file": dest.name, "integrity_verified": True}
+
+
+@router.post("/backups/restore")
+def trigger_restore(
+    request: Request,
+    filename: str = Query(min_length=1),
+) -> JSONResponse:
+    settings: Settings = request.app.state.settings
+    target = (settings.backup_dir / Path(filename).name).resolve()
+    if target.parent != settings.backup_dir.resolve() or not target.is_file():
+        return JSONResponse(status_code=404, content={"detail": "Backup file not found"})
+    restore_backup(target, settings.db_path)
+    return JSONResponse(
+        status_code=200,
+        content={"status": "restored", "backup_file": target.name, "integrity_verified": True},
+    )

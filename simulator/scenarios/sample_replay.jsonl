@@ -1,0 +1,4 @@
+{"device_id":"SIM-01","fw_version":"1.0.0","seq":5001,"ts":"2026-12-05T08:00:00Z","ts_source":"ntp","uptime_s":3600,"data_source":"real","reactor_temp":32.4,"mq4_mv":1390.0,"mq135_mv":910.0,"status":0}
+{"device_id":"SIM-01","fw_version":"1.0.0","seq":5002,"ts":"2026-12-05T08:05:00Z","ts_source":"ntp","uptime_s":3900,"data_source":"real","reactor_temp":32.6,"mq4_mv":1410.0,"mq135_mv":905.0,"status":0}
+{"device_id":"SIM-01","fw_version":"1.0.0","seq":5003,"ts":"2026-12-05T08:10:00Z","ts_source":"ntp","uptime_s":4200,"data_source":"real","reactor_temp":32.9,"mq4_mv":1435.0,"mq135_mv":895.0,"status":0}
+{"device_id":"SIM-01","fw_version":"1.0.0","seq":5004,"ts":"2026-12-05T08:30:00Z","ts_source":"ntp","uptime_s":5400,"data_source":"real","reactor_temp":33.1,"mq4_mv":1460.0,"mq135_mv":890.0,"status":2}

@@ -1,0 +1,135 @@
+{
+  "contract_version": "1.1.0",
+  "project": "Real-Time Biogas Quality Monitoring and H2S Removal for Small-Scale Anaerobic Digesters",
+  "group": "AASTU Group 85 (IETP4115)",
+  "data_sources": ["real", "simulated", "replay"],
+  "ts_sources": ["ntp", "unsynchronized"],
+  "required_fields": [
+    "device_id",
+    "fw_version",
+    "seq",
+    "ts",
+    "ts_source",
+    "uptime_s",
+    "data_source",
+    "reactor_temp",
+    "mq4_mv",
+    "mq135_mv",
+    "status"
+  ],
+  "fields": {
+    "device_id": {
+      "type": "string",
+      "unit": "identifier",
+      "nullable": false,
+      "min_length": 1,
+      "max_length": 64,
+      "example": "DIG-01"
+    },
+    "fw_version": {
+      "type": "string",
+      "unit": "semver",
+      "nullable": false,
+      "min_length": 1,
+      "max_length": 32,
+      "example": "1.0.0"
+    },
+    "seq": {
+      "type": "integer",
+      "unit": "counter",
+      "nullable": false,
+      "min": 1
+    },
+    "ts": {
+      "type": "string",
+      "format": "iso8601_utc",
+      "nullable": true,
+      "example": "2026-12-05T09:30:00Z"
+    },
+    "ts_source": {
+      "type": "string",
+      "nullable": false,
+      "allowed": ["ntp", "unsynchronized"]
+    },
+    "uptime_s": {
+      "type": "integer",
+      "unit": "s",
+      "nullable": false,
+      "min": 0
+    },
+    "data_source": {
+      "type": "string",
+      "nullable": false,
+      "allowed": ["real", "simulated", "replay"]
+    },
+    "reactor_temp": {
+      "type": "number",
+      "unit": "degC",
+      "nullable": true,
+      "hard_min": -20.0,
+      "hard_max": 100.0
+    },
+    "mq4_mv": {
+      "type": "number",
+      "unit": "mV",
+      "nullable": true,
+      "hard_min": 0.0,
+      "hard_max": 5000.0,
+      "interpretation": "relative_methane_trend_only"
+    },
+    "mq135_mv": {
+      "type": "number",
+      "unit": "mV",
+      "nullable": true,
+      "hard_min": 0.0,
+      "hard_max": 5000.0,
+      "interpretation": "relative_h2s_related_trend_only"
+    },
+    "status": {
+      "type": "integer",
+      "unit": "bitmask",
+      "nullable": false,
+      "min": 0,
+      "max": 63
+    }
+  },
+  "expected_units": {
+    "reactor_temp": "degC",
+    "mq4_mv": "mV",
+    "mq135_mv": "mV",
+    "uptime_s": "s"
+  },
+  "status_bits": {
+    "0": { "mask": 1, "name": "SENSOR_FAULT", "description": "Sensor fault (disconnected or invalid reading)" },
+    "1": { "mask": 2, "name": "SENT_LATE", "description": "Message stored and sent late" },
+    "2": { "mask": 4, "name": "TIME_UNSYNCED", "description": "Device time not synchronized" },
+    "3": { "mask": 8, "name": "STORAGE_FAULT", "description": "Local LittleFS storage fault" },
+    "4": { "mask": 16, "name": "CONTROLLER_RESTARTED", "description": "Controller restarted since the last message" },
+    "5": { "mask": 32, "name": "WARMING_UP", "description": "Gas sensors warming up" }
+  },
+  "error_codes": [
+    "E_SCHEMA",
+    "E_RANGE",
+    "E_SOURCE",
+    "E_TS",
+    "E_UNIT",
+    "E_AUTH"
+  ],
+  "baseline_defaults": {
+    "sampling_interval_s": 60,
+    "reporting_interval_s": 300,
+    "dashboard_refresh_s": 5,
+    "median_filter_window": 5,
+    "mq_adc_samples": 16,
+    "mq_divider_factor": 2.0,
+    "mq4_warmup_s": 172800,
+    "mq135_warmup_s": 172800,
+    "offline_intervals_threshold": 3,
+    "sensor_fault_consecutive": 3,
+    "temp_out_of_range_consecutive": 3,
+    "invalid_msg_threshold_per_hour": 3,
+    "watchdog_timeout_s": 30,
+    "starter_stage_days": 15,
+    "main_stage_days": 26
+  }
+}

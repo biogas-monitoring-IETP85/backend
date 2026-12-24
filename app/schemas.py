@@ -1,0 +1,31 @@
+"""Pydantic models for dashboard, manual logs, configuration, and responses."""
+
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+DataSource = Literal["real", "simulated", "replay"]
+
+
+class FeedEventCreate(BaseModel):
+    event_time: Optional[str] = None
+    event_type: Literal["seeding", "feeding", "stage_change", "maintenance"] = "feeding"
+    feed_mass_kg: Optional[float] = Field(default=None, ge=0.0)
+    description: Optional[str] = Field(default=None, max_length=500)
+    operator: str = Field(min_length=1, max_length=100)
+
+
+class ManualReadingCreate(BaseModel):
+    recorded_at: Optional[str] = None
+    reading_type: Literal["gas_bag_volume", "manual_temp", "manual_ph", "daily_log"]
+    value: Optional[float] = None
+    unit: Optional[str] = Field(default=None, max_length=32)
+    operator: str = Field(min_length=1, max_length=100)
+    notes: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ConfigUpdateRequest(BaseModel):
+    updated_by: str = Field(min_length=1, max_length=100)
+    updates: dict[str, Any]
