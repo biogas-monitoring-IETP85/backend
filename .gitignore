@@ -1,6 +1,8 @@
 # Environment & secrets
 .env
 .env.local
+.auth_secret
+data/.auth_secret
 
 # Python
 __pycache__/
