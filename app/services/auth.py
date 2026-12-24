@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -27,6 +28,7 @@ SCRYPT_P = 1
 _FAILED_ATTEMPTS: dict[str, list[float]] = {}
 _REVOKED_JTIS: dict[str, int] = {}
 _FALLBACK_EPHEMERAL_SECRET: str = secrets.token_urlsafe(32)
+logger = logging.getLogger("biogas.auth")
 
 
 def get_signing_secret(settings: Settings) -> str:
@@ -320,3 +322,45 @@ def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
     if user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Admin privileges required.")
     return user
+
+
+def bootstrap_initial_admin(settings: Settings) -> str:
+    """Create one-time initial Admin from env vars on startup when no Admin exists."""
+    email = settings.initial_admin_email.strip()
+    password = settings.initial_admin_password
+    has_email = bool(email)
+    has_password = bool(password)
+
+    conn = get_connection(settings.db_path)
+    try:
+        existing_admin = conn.execute(
+            "SELECT id FROM users WHERE role = 'admin' LIMIT 1"
+        ).fetchone()
+        if existing_admin is not None:
+            return "already_exists"
+
+        if not has_email and not has_password:
+            return "skipped_unconfigured"
+
+        if not has_email or not has_password:
+            logger.error(
+                "Initial admin bootstrap skipped: both BIOGAS_INITIAL_ADMIN_EMAIL "
+                "and BIOGAS_INITIAL_ADMIN_PASSWORD must be provided."
+            )
+            return "error_incomplete_config"
+
+        try:
+            create_initial_admin(conn, "System Admin", email, password)
+        except ValueError as exc:
+            logger.error("Initial admin bootstrap rejected invalid configuration: %s", exc)
+            return "error_invalid_config"
+        except RuntimeError:
+            return "already_exists"
+
+        logger.info(
+            "Initial admin account bootstrapped from environment variables; "
+            "remove BIOGAS_INITIAL_ADMIN_EMAIL and BIOGAS_INITIAL_ADMIN_PASSWORD after verification."
+        )
+        return "created"
+    finally:
+        conn.close()

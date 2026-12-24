@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import time
 from pathlib import Path
@@ -17,7 +18,7 @@ from app.config import Settings
 from app.database import get_connection, init_db
 from app.main import create_app
 from app.services import auth as auth_service
-from app.services.auth import create_initial_admin
+from app.services.auth import bootstrap_initial_admin, create_initial_admin, verify_password
 
 
 @pytest.fixture()
@@ -300,3 +301,194 @@ def test_expired_token_rejected_with_401(auth_ctx, monkeypatch):
     assert fresh_login.status_code == 200
     fresh_headers = {"Authorization": f"Bearer {fresh_login.json()['access_token']}"}
     assert client.get("/api/v1/auth/me", headers=fresh_headers).status_code == 200
+
+
+def _make_bootstrap_settings(tmp_path: Path, email: str = "", password: str = "") -> Settings:
+    settings = Settings()
+    settings.db_path = tmp_path / "bootstrap_test.db"
+    settings.backup_dir = tmp_path / "backups"
+    settings.device_keys = {"DIG-01": "key-dig01"}
+    settings.auth_secret = "unit-test-signing-secret-0123456789abcdef"
+    settings.daily_backup_enabled = False
+    settings.internet_check_enabled = False
+    settings.initial_admin_email = email
+    settings.initial_admin_password = password
+    return settings
+
+
+def test_env_bootstrap_creates_initial_admin_with_scrypt_hash_once(tmp_path: Path, caplog):
+    secret_pw = "InitialAdmin99!"
+    settings = _make_bootstrap_settings(
+        tmp_path,
+        email="Bootstrap.Admin@AASTU.edu.et",
+        password=secret_pw,
+    )
+
+    with caplog.at_level(logging.INFO, logger="biogas.auth"):
+        with TestClient(create_app(settings)) as client:
+            # Verify login succeeds as admin and can access admin routes
+            login_resp = client.post(
+                "/api/v1/auth/login",
+                json={"email": "bootstrap.admin@aastu.edu.et", "password": secret_pw},
+            )
+            assert login_resp.status_code == 200
+            body = login_resp.json()
+            assert body["user"]["role"] == "admin"
+            assert body["user"]["email"] == "bootstrap.admin@aastu.edu.et"
+
+            admin_headers = {"Authorization": f"Bearer {body['access_token']}"}
+            assert client.get("/api/v1/backups", headers=admin_headers).status_code == 200
+
+            # Viewer self-registration still creates only a viewer
+            v_reg = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "full_name": "Public Viewer",
+                    "email": "viewer.boot@aastu.edu.et",
+                    "password": "ViewerPass123",
+                    "confirm_password": "ViewerPass123",
+                    "role": "admin",
+                },
+            )
+            assert v_reg.status_code == 201
+            assert v_reg.json()["user"]["role"] == "viewer"
+
+    # Stored password is a scrypt hash, never plaintext
+    conn = get_connection(settings.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT email, password_hash, role FROM users WHERE role = 'admin'"
+        ).fetchall()
+        assert len(rows) == 1
+        stored_hash = rows[0]["password_hash"]
+        assert stored_hash != secret_pw
+        assert stored_hash.startswith("scrypt$")
+        assert verify_password(secret_pw, stored_hash) is True
+    finally:
+        conn.close()
+
+    # Repeated bootstrap / startup calls do not create duplicates or overwrite hash
+    assert bootstrap_initial_admin(settings) == "already_exists"
+    with TestClient(create_app(settings)):
+        pass
+
+    conn = get_connection(settings.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT email, password_hash, role FROM users WHERE role = 'admin'"
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["password_hash"] == stored_hash
+    finally:
+        conn.close()
+
+    assert secret_pw not in caplog.text
+    assert stored_hash not in caplog.text
+
+
+def test_env_bootstrap_missing_variable_skips_safely(tmp_path: Path, caplog):
+    # Email only -> no admin created, safe error logged
+    s_email_only = _make_bootstrap_settings(tmp_path / "e_only", email="only@aastu.edu.et", password="")
+    (tmp_path / "e_only").mkdir(parents=True, exist_ok=True)
+    with caplog.at_level(logging.ERROR, logger="biogas.auth"):
+        with TestClient(create_app(s_email_only)):
+            pass
+    assert "BIOGAS_INITIAL_ADMIN_EMAIL and BIOGAS_INITIAL_ADMIN_PASSWORD" in caplog.text
+
+    conn = get_connection(s_email_only.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # Password only -> no admin created, password never logged
+    secret_pw = "MissingEmailPass123"
+    s_pw_only = _make_bootstrap_settings(tmp_path / "p_only", email="", password=secret_pw)
+    (tmp_path / "p_only").mkdir(parents=True, exist_ok=True)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="biogas.auth"):
+        with TestClient(create_app(s_pw_only)):
+            pass
+    assert "BIOGAS_INITIAL_ADMIN_EMAIL and BIOGAS_INITIAL_ADMIN_PASSWORD" in caplog.text
+    assert secret_pw not in caplog.text
+
+    conn = get_connection(s_pw_only.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_env_bootstrap_preserves_existing_admin_credentials(tmp_path: Path):
+    settings = _make_bootstrap_settings(
+        tmp_path,
+        email="new.attacker@aastu.edu.et",
+        password="OverridePassword99",
+    )
+    init_db(settings.db_path)
+    conn = get_connection(settings.db_path)
+    try:
+        create_initial_admin(conn, "Original Admin", "orig.admin@aastu.edu.et", "OriginalPass123")
+        orig_hash = conn.execute(
+            "SELECT password_hash FROM users WHERE role = 'admin'"
+        ).fetchone()["password_hash"]
+    finally:
+        conn.close()
+
+    # Startup with different bootstrap env vars must leave original Admin completely unchanged
+    with TestClient(create_app(settings)) as client:
+        assert (
+            client.post(
+                "/api/v1/auth/login",
+                json={"email": "new.attacker@aastu.edu.et", "password": "OverridePassword99"},
+            ).status_code
+            == 401
+        )
+        orig_login = client.post(
+            "/api/v1/auth/login",
+            json={"email": "orig.admin@aastu.edu.et", "password": "OriginalPass123"},
+        )
+        assert orig_login.status_code == 200
+        assert orig_login.json()["user"]["role"] == "admin"
+
+    conn = get_connection(settings.db_path)
+    try:
+        rows = conn.execute(
+            "SELECT email, password_hash, role FROM users WHERE role = 'admin'"
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["email"] == "orig.admin@aastu.edu.et"
+        assert rows[0]["password_hash"] == orig_hash
+        assert rows[0]["role"] == "admin"
+    finally:
+        conn.close()
+
+
+def test_env_bootstrap_rejects_invalid_credentials_safely(tmp_path: Path, caplog):
+    # Invalid email
+    s_bad_email = _make_bootstrap_settings(tmp_path / "bad_email", email="not-an-email", password="ValidPassword1")
+    (tmp_path / "bad_email").mkdir(parents=True, exist_ok=True)
+    with caplog.at_level(logging.ERROR, logger="biogas.auth"):
+        with TestClient(create_app(s_bad_email)):
+            pass
+    assert "ValidPassword1" not in caplog.text
+    conn = get_connection(s_bad_email.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+    # Weak password (no digit, short)
+    weak_pw = "weakpw"
+    s_weak_pw = _make_bootstrap_settings(tmp_path / "weak_pw", email="admin@aastu.edu.et", password=weak_pw)
+    (tmp_path / "weak_pw").mkdir(parents=True, exist_ok=True)
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="biogas.auth"):
+        with TestClient(create_app(s_weak_pw)):
+            pass
+    assert weak_pw not in caplog.text
+    conn = get_connection(s_weak_pw.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[0] == 0
+    finally:
+        conn.close()
