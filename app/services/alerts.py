@@ -57,11 +57,32 @@ def _clear_alert(
     )
 
 
+def set_controller_offline_alert(
+    conn: sqlite3.Connection,
+    data_source: str,
+    device_id: str,
+    details: str,
+    now_iso: Optional[str] = None,
+) -> None:
+    """Activate controller_offline alert even before any reading is stored."""
+    ts_iso = now_iso or utc_now_iso()
+    _set_alert_active(
+        conn,
+        data_source,
+        device_id,
+        "controller_offline",
+        details,
+        ts_iso,
+    )
+    conn.commit()
+
+
 def evaluate_alerts_for_device(
     conn: sqlite3.Connection,
     data_source: str,
     device_id: str,
     now_utc: Optional[datetime] = None,
+    poller_offline: Optional[bool] = None,
 ) -> None:
     """
     Evaluate all baseline alert rules strictly scoped to (data_source, device_id).
@@ -138,8 +159,17 @@ def evaluate_alerts_for_device(
     else:
         _clear_alert(conn, data_source, device_id, "temp_out_of_range", now_iso)
 
-    # 3. Controller offline: no message for > 3 reporting intervals (using received_at)
-    if recent:
+    # 3. Controller offline: active poller failure or no message for > 3 reporting intervals
+    if poller_offline is True:
+        _set_alert_active(
+            conn,
+            data_source,
+            device_id,
+            "controller_offline",
+            "ESP32 device did not respond to HTTP /data poll",
+            now_iso,
+        )
+    elif recent:
         latest_rx = parse_utc(recent[0]["received_at"])
         offline_limit_s = reporting_s * offline_mult
         age_s = (now_dt - latest_rx).total_seconds()
@@ -185,13 +215,32 @@ def evaluate_all_devices_offline_and_invalid(
     conn: sqlite3.Connection,
     data_source: str,
     now_utc: Optional[datetime] = None,
+    offline_devices: Optional[set[str]] = None,
 ) -> None:
     rows = conn.execute(
         "SELECT DISTINCT device_id FROM readings WHERE data_source = ?",
         (data_source,),
     ).fetchall()
+    seen: set[str] = set()
     for row in rows:
-        evaluate_alerts_for_device(conn, data_source, row["device_id"], now_utc=now_utc)
+        dev_id = row["device_id"]
+        seen.add(dev_id)
+        evaluate_alerts_for_device(
+            conn,
+            data_source,
+            dev_id,
+            now_utc=now_utc,
+            poller_offline=True if (offline_devices and dev_id in offline_devices) else None,
+        )
+    if offline_devices:
+        for dev_id in offline_devices - seen:
+            evaluate_alerts_for_device(
+                conn,
+                data_source,
+                dev_id,
+                now_utc=now_utc,
+                poller_offline=True,
+            )
 
 
 def update_internet_lost_alert(

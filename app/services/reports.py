@@ -193,7 +193,8 @@ def export_readings_csv(
 
     sql = f"""
         SELECT device_id, fw_version, seq, ts, received_at, effective_ts,
-               ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv, status
+               ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv,
+               temperature_valid, samples, mq4_trend_percent, mq135_trend_percent, status
         FROM readings
         WHERE {' AND '.join(clauses)}
         ORDER BY effective_ts ASC, seq ASC
@@ -216,12 +217,18 @@ def export_readings_csv(
             "reactor_temp_degC",
             "mq4_mv (relative_trend)",
             "mq135_mv (relative_trend)",
+            "temperature_valid",
+            "samples",
+            "mq4_trend_percent (%)",
+            "mq135_trend_percent (%)",
             "status",
             "status_flags",
         ]
     )
     for row in rows:
         flags = "|".join(item["name"] for item in decode_status_bits(row["status"]))
+        tv = row["temperature_valid"]
+        tv_str = "" if tv is None else ("true" if bool(tv) else "false")
         writer.writerow(
             [
                 row["data_source"],
@@ -236,6 +243,10 @@ def export_readings_csv(
                 row["reactor_temp"] if row["reactor_temp"] is not None else "",
                 row["mq4_mv"] if row["mq4_mv"] is not None else "",
                 row["mq135_mv"] if row["mq135_mv"] is not None else "",
+                tv_str,
+                row["samples"] if row["samples"] is not None else "",
+                row["mq4_trend_percent"] if row["mq4_trend_percent"] is not None else "",
+                row["mq135_trend_percent"] if row["mq135_trend_percent"] is not None else "",
                 row["status"],
                 flags,
             ]

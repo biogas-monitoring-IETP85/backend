@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS readings (
     reactor_temp REAL,
     mq4_mv REAL,
     mq135_mv REAL,
+    temperature_valid INTEGER,
+    samples INTEGER,
+    mq4_trend_percent REAL,
+    mq135_trend_percent REAL,
     status INTEGER NOT NULL,
     UNIQUE(device_id, data_source, seq)
 );
@@ -124,10 +128,27 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_readings_table(conn: sqlite3.Connection) -> None:
+    """Backward-compatible migration adding ESP32 firmware columns to existing readings tables."""
+    existing_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(readings)").fetchall()
+    }
+    migrations = (
+        ("temperature_valid", "INTEGER"),
+        ("samples", "INTEGER"),
+        ("mq4_trend_percent", "REAL"),
+        ("mq135_trend_percent", "REAL"),
+    )
+    for col_name, col_type in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE readings ADD COLUMN {col_name} {col_type}")
+
+
 def init_db(db_path: Path) -> None:
     conn = get_connection(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        _migrate_readings_table(conn)
         _seed_default_config(conn)
         conn.commit()
     finally:

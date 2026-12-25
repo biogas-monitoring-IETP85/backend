@@ -87,3 +87,35 @@ All dashboard/analytics/report/export endpoints require `Authorization: Bearer <
   Downloads CSV with explicit `data_source` column and unit headers in every row.
 - `GET /api/v1/backups`, `POST /api/v1/backups`, & `POST /api/v1/backups/restore` *(Admin only)*
   Lists verified SQLite backups, creates a new verified backup, or validates and restores an existing `.db` backup file.
+
+## 4. Physical ESP32 HTTP Polling Integration (`GET /data`)
+
+The backend polls the physical ESP32 HTTP server over the local Wi-Fi network at `http://<esp32-ip>/data` (default every 60s, timeout 5s, no `X-API-Key` required from the ESP32).
+
+### ESP32 Payload (`GET /data`)
+```json
+{
+  "temperature_valid": true,
+  "temperature_c": 32.50,
+  "mq4_trend_percent": 45.2,
+  "mq135_trend_percent": 60.3,
+  "samples": 5
+}
+```
+
+### Field Mapping
+| ESP32 Field | Stored DB / API Field | Unit / Notes |
+|---|---|---|
+| `temperature_valid` | `temperature_valid` | Boolean (`false` sets `reactor_temp=null` and `SENSOR_FAULT` bit) |
+| `temperature_c` | `reactor_temp` | `°C` (nullable) |
+| `mq4_trend_percent` | `mq4_trend_percent` | `%` normalized MQ-4 trend (not calibrated CH₄ concentration) |
+| `mq135_trend_percent` | `mq135_trend_percent` | `%` normalized MQ-135 trend (not calibrated gas / H₂S ppm) |
+| `samples` | `samples` | Integer median filter window count |
+
+Backend-generated metadata: `data_source="real"`, monotonic transactional `seq`, `ts=null`, `ts_source="unsynchronized"`, `received_at` / `effective_ts` in UTC.
+
+### Device Management Endpoints
+- `GET /api/v1/device/status` *(Viewer | Admin)* — Returns runtime ESP32 connection state (`CONNECTING`, `ONLINE`, `OFFLINE`, `WAITING_FOR_FIRST_READING`, `SENSOR_FAULT`), `connected`, `temperature_valid`, `sensor_fault`, `last_successful_poll`, `last_failed_poll`, `last_error`, and `poll_interval_seconds`.
+- `POST /api/v1/device/poll` *(Admin only)* — Triggers an immediate non-overlapping ESP32 poll (`409 Conflict` if a poll is already running).
+- `GET /api/v1/device/config` *(Viewer | Admin)* — Returns current `device_id`, `esp32_url`, `data_endpoint`, `polling_enabled`, `poll_interval_seconds`, and `timeout_seconds` (never exposes secrets).
+- `PUT /api/v1/device/config` *(Admin only)* — Validates and updates the ESP32 URL/IP and polling settings, persists them in SQLite `configuration`, and applies them immediately to the background poller.

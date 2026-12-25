@@ -39,6 +39,7 @@ def test_ctx(tmp_path: Path):
     settings.auth_secret = "test-only-signing-secret-0123456789abcdef"
     settings.daily_backup_enabled = False
     settings.internet_check_enabled = False
+    settings.esp32_poll_enabled = False
 
     init_db(settings.db_path)
     conn = get_connection(settings.db_path)
@@ -485,6 +486,7 @@ def test_production_root_health_cors_and_backup_retention(tmp_path: Path, monkey
     settings.device_keys = {"DIG-01": "prod-key"}
     settings.daily_backup_enabled = False
     settings.internet_check_enabled = False
+    settings.esp32_poll_enabled = False
 
     assert settings.port == 10000
     assert settings.reload is False

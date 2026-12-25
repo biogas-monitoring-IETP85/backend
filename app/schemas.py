@@ -41,3 +41,11 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(min_length=3, max_length=160)
     password: str = Field(min_length=1, max_length=128)
+
+
+class DeviceConfigUpdateRequest(BaseModel):
+    esp32_url: Optional[str] = Field(default=None, min_length=1, max_length=256)
+    polling_enabled: Optional[bool] = None
+    poll_interval_seconds: Optional[int] = Field(default=None, ge=5, le=86400)
+    timeout_seconds: Optional[float] = Field(default=None, ge=1.0, le=60.0)
+    device_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
