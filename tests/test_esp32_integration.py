@@ -37,6 +37,8 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
     settings.esp32_device_id = overrides.pop("esp32_device_id", "DIG-01")
     settings.esp32_poll_interval_s = overrides.pop("esp32_poll_interval_s", 60)
     settings.esp32_timeout_s = overrides.pop("esp32_timeout_s", 5.0)
+    settings.initial_admin_email = ""
+    settings.initial_admin_password = ""
     return settings
 
 
@@ -356,7 +358,8 @@ def test_esp32_failures_offline_and_recovery(tmp_path: Path):
         assert st["connected"] is False
 
         alerts = client.get("/api/v1/alerts?data_source=real", headers=admin_h).json()["alerts"]
-        assert any(a["alert_type"] == "controller_offline" and a["status"] == "active" for a in alerts)
+        off_alerts = [a for a in alerts if a["alert_type"] == "controller_offline" and a["status"] == "active"]
+        assert off_alerts and "timed out" in off_alerts[0]["details"].lower()
         assert not any(a["alert_type"] == "sensor_disconnected" for a in alerts)
 
         # Connection refused

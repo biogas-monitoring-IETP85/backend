@@ -17,6 +17,7 @@ def _set_alert_active(
     alert_type: str,
     details: str,
     now_iso: str,
+    preserve_existing_details: bool = False,
 ) -> None:
     existing = conn.execute(
         """
@@ -33,7 +34,7 @@ def _set_alert_active(
             """,
             (data_source, device_id, alert_type, now_iso, details),
         )
-    else:
+    elif not preserve_existing_details:
         conn.execute(
             "UPDATE alerts SET details = ? WHERE id = ?",
             (details, existing["id"]),
@@ -166,8 +167,9 @@ def evaluate_alerts_for_device(
             data_source,
             device_id,
             "controller_offline",
-            "ESP32 device did not respond to HTTP /data poll",
+            "ESP32 did not respond on Wi-Fi (/data)",
             now_iso,
+            preserve_existing_details=True,
         )
     elif recent:
         latest_rx = parse_utc(recent[0]["received_at"])
