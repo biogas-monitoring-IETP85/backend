@@ -166,9 +166,9 @@ def _seed_default_config(conn: sqlite3.Connection) -> None:
         "sensor_fault_consecutive": defaults["sensor_fault_consecutive"],
         "temp_out_of_range_consecutive": defaults["temp_out_of_range_consecutive"],
         "invalid_msg_threshold_per_hour": defaults["invalid_msg_threshold_per_hour"],
-        # Process limits remain null until confirmed by Chemical Engineering
-        "temp_alarm_min_c": None,
-        "temp_alarm_max_c": None,
+        # Default temperature band matches ESP32 firmware (30.0 - 35.0 degC)
+        "temp_alarm_min_c": 30.0,
+        "temp_alarm_max_c": 35.0,
         "temp_rate_limit_c_per_h": None,
         "seeding_date": None,
         "stage_name": "starter",

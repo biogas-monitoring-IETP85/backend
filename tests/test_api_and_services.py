@@ -406,10 +406,9 @@ def test_frontend_dashboard_served(test_ctx):
 
 
 def test_esp32_dig01_hardware_payload_compatibility(test_ctx):
-    """Verify exact JSON shapes emitted by firmware/src/main.cpp ingest and render cleanly."""
+    """Verify legacy POST ingestion still works without fabricating remote LED state in REAL mode."""
     client, _, admin_headers = test_ctx
 
-    # 1. Cold-boot ESP32 payload: NTP unsynced (4) + restarted (16) + warming up (32) = status 52
     boot_payload = {
         "device_id": "DIG-01",
         "fw_version": "1.0.0",
@@ -433,11 +432,11 @@ def test_esp32_dig01_hardware_payload_compatibility(test_ctx):
     ).json()
     assert cur1["has_messages"] is True
     assert cur1["offline"] is False
-    assert cur1["gas_warming_up"] is True
-    assert cur1["led_state"] == "WARNING"
+    assert cur1["gas_warming_up"] is False
+    assert cur1["led_state"] is None
     assert cur1["latest_reading"]["reactor_temp"] == 32.15
 
-    # 2. Normal NTP-synced operating payload after warm-up (chronologically after boot message)
+    # Normal operating payload
     live_ts = (
         (datetime.now(timezone.utc) + timedelta(minutes=5))
         .replace(microsecond=0)
@@ -465,9 +464,8 @@ def test_esp32_dig01_hardware_payload_compatibility(test_ctx):
         headers=admin_headers,
     ).json()
     assert cur2["gas_warming_up"] is False
-    assert cur2["led_state"] == "NORMAL"
-    assert cur2["latest_reading"]["mq4_mv"] == 1480.0
-    assert cur2["latest_reading"]["mq135_mv"] == 920.0
+    assert cur2["led_state"] is None
+    assert cur2["latest_reading"]["reactor_temp"] == 33.42
 
 
 def test_production_root_health_cors_and_backup_retention(tmp_path: Path, monkeypatch):

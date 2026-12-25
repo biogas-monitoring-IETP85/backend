@@ -112,7 +112,7 @@ The backend polls the physical ESP32 HTTP server over the local Wi-Fi network at
 | `mq135_trend_percent` | `mq135_trend_percent` | `%` normalized MQ-135 trend (not calibrated gas / H₂S ppm) |
 | `samples` | `samples` | Integer median filter window count |
 
-Backend-generated metadata: `data_source="real"`, monotonic transactional `seq`, `ts=null`, `ts_source="unsynchronized"`, `received_at` / `effective_ts` in UTC.
+The backend assigns `data_source="real"`, monotonic transactional `seq`, `ts=null`, `ts_source="unsynchronized"`, `received_at` / `effective_ts` in UTC, and uses the 60s ESP32 polling interval and `30.0–35.0 °C` default temperature limits. Physical LED state on the ESP32 (`30–35 °C` local green/red) is not remotely measured, so `dashboard/current?data_source=real` returns `led_state: null` and `decoded_status: []`, and `export/csv?data_source=real` exports only actual ESP32 fields (`temperature_valid`, `temperature_c (degC)`, `mq4_trend_percent (%)`, `mq135_trend_percent (%)`, `samples`).
 
 ### Device Management Endpoints
 - `GET /api/v1/device/status` *(Viewer | Admin)* — Returns runtime ESP32 connection state (`CONNECTING`, `ONLINE`, `OFFLINE`, `WAITING_FOR_FIRST_READING`, `SENSOR_FAULT`), `connected`, `temperature_valid`, `sensor_fault`, `last_successful_poll`, `last_failed_poll`, `last_error`, and `poll_interval_seconds`.

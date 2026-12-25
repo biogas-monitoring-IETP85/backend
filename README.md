@@ -57,7 +57,7 @@ BIOGAS_ESP32_TIMEOUT_S=5
 | `mq135_trend_percent` | `mq135_trend_percent` | `%` normalized MQ-135 gas trend (not calibrated gas / H₂S ppm) |
 | `samples` | `samples` | Integer median-filter sample count (e.g. `5`) |
 
-The backend assigns `data_source="real"`, a transaction-protected monotonically increasing `seq` per `(device_id, 'real')`, UTC `received_at`/`effective_ts`, and `ts_source="unsynchronized"` (`ts=null`).
+The backend assigns `data_source="real"`, a transaction-protected monotonically increasing `seq` per `(device_id, 'real')`, UTC `received_at`/`effective_ts`, and `ts_source="unsynchronized"` (`ts=null`). Default temperature alarm limits (`30.0–35.0 °C`) and `REAL` reporting/gap intervals (`60s`) align with the ESP32 firmware. Physical LED state (`PIN_GREEN_LED`/`PIN_RED_LED`) is local to the ESP32 and is not remotely measured (`led_state: null` in `REAL` mode), and `/api/v1/export/csv?data_source=real` exports only actual ESP32 fields (`%` gas trends, `°C`, `temperature_valid`, `samples`).
 
 ## Application Modes (`REAL` vs `SIMULATED` vs `REPLAY`)
 

@@ -211,6 +211,28 @@ def _offline_polled_devices(request: Request, data_source: str) -> set[str]:
     return set()
 
 
+def _effective_reporting_interval_s(
+    request: Request,
+    data_source: str,
+    config: dict[str, Any],
+    readings: Optional[list[dict[str, Any]]] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> int:
+    poller: Optional[ESP32Poller] = getattr(request.app.state, "esp32_poller", None)
+    if data_source == "real" and poller is not None:
+        has_esp32_http_rows = bool(
+            readings and any(r.get("fw_version") == "esp32-http-1.0" for r in readings)
+        )
+        if not has_esp32_http_rows and conn is not None:
+            row = conn.execute(
+                "SELECT 1 FROM readings WHERE data_source = 'real' AND fw_version = 'esp32-http-1.0' LIMIT 1"
+            ).fetchone()
+            has_esp32_http_rows = row is not None
+        if poller.polling_enabled or has_esp32_http_rows:
+            return int(poller.poll_interval_seconds)
+    return int(config.get("reporting_interval_s") or 300)
+
+
 @router.get("/dashboard/current", dependencies=[Depends(get_current_user)])
 def get_dashboard_current(
     request: Request,
@@ -230,7 +252,6 @@ def get_dashboard_current(
         update_internet_lost_alert(conn, internet_ok, data_source=data_source)
 
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
     offline_mult = int(config.get("offline_intervals_threshold") or 3)
 
     if device_id:
@@ -271,6 +292,7 @@ def get_dashboard_current(
         (data_source, active_device),
     ).fetchall()
     history = [serialize_reading_row(r) for r in history_rows if r is not None]
+    reporting_s = _effective_reporting_interval_s(request, data_source, config, history)
 
     offline = True
     last_message_age_s: Optional[int] = None
@@ -306,12 +328,14 @@ def get_dashboard_current(
         for a in active_alerts
     )
 
-    decoded_bits = decode_status_bits(latest["status"]) if latest else []
-    warming_up = bool(latest and (latest["status"] & STATUS_WARMING_UP) != 0)
+    is_real_esp32 = data_source == "real"
+    decoded_bits = [] if is_real_esp32 else (decode_status_bits(latest["status"]) if latest else [])
+    warming_up = False if is_real_esp32 else bool(latest and (latest["status"] & STATUS_WARMING_UP) != 0)
+    # Physical LED on the ESP32 is driven locally (30-35 C) and not remotely measured
     led_state = (
-        compute_led_state(latest["status"], offline, has_critical_alert)
-        if latest
-        else "WARNING"
+        None
+        if is_real_esp32
+        else (compute_led_state(latest["status"], offline, has_critical_alert) if latest else "WARNING")
     )
 
     latest_feed = conn.execute(
@@ -353,6 +377,7 @@ def get_dashboard_current(
 
 @router.get("/readings/history", dependencies=[Depends(get_current_user)])
 def get_readings_history(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
     end: Optional[str] = Query(default=None),
@@ -383,7 +408,7 @@ def get_readings_history(
     ).fetchall()
     readings = [serialize_reading_row(r) for r in rows if r is not None]
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
+    reporting_s = _effective_reporting_interval_s(request, data_source, config, readings)
     gaps = detect_gaps(readings, reporting_s)
 
     return {
@@ -536,22 +561,40 @@ def put_configuration(
 
 @router.get("/reports/summary", dependencies=[Depends(get_current_user)])
 def get_summary_report(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     period: str = Query(default="daily", pattern="^(daily|weekly)$"),
     date: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    return build_summary_report(conn, data_source, period=period, anchor_date=date)
+    config = get_all_config(conn)
+    effective_s = _effective_reporting_interval_s(request, data_source, config, conn=conn)
+    return build_summary_report(
+        conn,
+        data_source,
+        period=period,
+        anchor_date=date,
+        reporting_interval_s_override=effective_s,
+    )
 
 
 @router.get("/reports/test-run", dependencies=[Depends(get_current_user)])
 def get_test_run_report(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
     end: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    return build_test_run_report(conn, data_source, start_iso=start, end_iso=end)
+    config = get_all_config(conn)
+    effective_s = _effective_reporting_interval_s(request, data_source, config, conn=conn)
+    return build_test_run_report(
+        conn,
+        data_source,
+        start_iso=start,
+        end_iso=end,
+        reporting_interval_s_override=effective_s,
+    )
 
 
 @router.get("/export/csv", dependencies=[Depends(get_current_user)])

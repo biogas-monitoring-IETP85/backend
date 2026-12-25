@@ -21,6 +21,7 @@ def build_summary_report(
     data_source: str,
     period: str = "daily",
     anchor_date: Optional[str] = None,
+    reporting_interval_s_override: Optional[int] = None,
 ) -> dict[str, Any]:
     """Generate daily or weekly summary."""
     if anchor_date:
@@ -47,8 +48,23 @@ def build_summary_report(
     readings = [dict(r) for r in rows]
 
     temps = [float(r["reactor_temp"]) for r in readings if r["reactor_temp"] is not None]
+    invalid_temp_count = sum(
+        1
+        for r in readings
+        if r.get("temperature_valid") == 0 or r.get("reactor_temp") is None
+    )
+    mq4_pcts = [
+        float(r["mq4_trend_percent"])
+        for r in readings
+        if r.get("mq4_trend_percent") is not None
+    ]
+    mq135_pcts = [
+        float(r["mq135_trend_percent"])
+        for r in readings
+        if r.get("mq135_trend_percent") is not None
+    ]
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
+    reporting_s = int(reporting_interval_s_override or config.get("reporting_interval_s") or 300)
     gaps = detect_gaps(readings, reporting_s)
 
     alert_rows = conn.execute(
@@ -80,7 +96,24 @@ def build_summary_report(
             "max_c": round(max(temps), 2) if temps else None,
             "mean_c": round(sum(temps) / len(temps), 2) if temps else None,
             "valid_samples": len(temps),
+            "invalid_samples": invalid_temp_count,
             "unit": "degC",
+        },
+        "gas_trend_stats": {
+            "mq4_trend_percent": {
+                "min": round(min(mq4_pcts), 1) if mq4_pcts else None,
+                "max": round(max(mq4_pcts), 1) if mq4_pcts else None,
+                "mean": round(sum(mq4_pcts) / len(mq4_pcts), 1) if mq4_pcts else None,
+                "samples": len(mq4_pcts),
+            },
+            "mq135_trend_percent": {
+                "min": round(min(mq135_pcts), 1) if mq135_pcts else None,
+                "max": round(max(mq135_pcts), 1) if mq135_pcts else None,
+                "mean": round(sum(mq135_pcts) / len(mq135_pcts), 1) if mq135_pcts else None,
+                "samples": len(mq135_pcts),
+            },
+            "unit": "%",
+            "note": "Normalized relative sensor trends only; not calibrated CH4 or H2S concentrations.",
         },
         "data_gaps": gaps,
         "gap_count": len(gaps),
@@ -94,6 +127,7 @@ def build_test_run_report(
     data_source: str,
     start_iso: Optional[str] = None,
     end_iso: Optional[str] = None,
+    reporting_interval_s_override: Optional[int] = None,
 ) -> dict[str, Any]:
     """Generate test-run report with uptime and manual-vs-sensor temperature comparison."""
     now = datetime.now(timezone.utc)
@@ -113,7 +147,7 @@ def build_test_run_report(
     readings = [dict(r) for r in rows]
 
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
+    reporting_s = int(reporting_interval_s_override or config.get("reporting_interval_s") or 300)
 
     uptime_pct: Optional[float] = None
     expected_msgs: Optional[int] = None
@@ -203,6 +237,40 @@ def export_readings_csv(
 
     buf = io.StringIO()
     writer = csv.writer(buf)
+    if data_source == "real":
+        writer.writerow(
+            [
+                "data_source",
+                "device_id",
+                "seq",
+                "received_at",
+                "effective_ts",
+                "temperature_valid",
+                "temperature_c (degC)",
+                "mq4_trend_percent (%)",
+                "mq135_trend_percent (%)",
+                "samples",
+            ]
+        )
+        for row in rows:
+            tv = row["temperature_valid"]
+            tv_str = "" if tv is None else ("true" if bool(tv) else "false")
+            writer.writerow(
+                [
+                    row["data_source"],
+                    row["device_id"],
+                    row["seq"],
+                    row["received_at"],
+                    row["effective_ts"],
+                    tv_str,
+                    row["reactor_temp"] if row["reactor_temp"] is not None else "",
+                    row["mq4_trend_percent"] if row["mq4_trend_percent"] is not None else "",
+                    row["mq135_trend_percent"] if row["mq135_trend_percent"] is not None else "",
+                    row["samples"] if row["samples"] is not None else "",
+                ]
+            )
+        return buf.getvalue()
+
     writer.writerow(
         [
             "data_source",

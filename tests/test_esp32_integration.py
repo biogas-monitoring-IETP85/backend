@@ -184,20 +184,32 @@ def test_esp32_poll_mapping_sequence_and_restart_continuity(tmp_path: Path):
         assert r["ts_source"] == "unsynchronized"
         assert r["effective_ts"] == r["received_at"]
 
-        # Dashboard & history & CSV expose real ESP32 readings cleanly
+        # Dashboard, history, summary report, and CSV expose ONLY actual ESP32 attributes
         dash = client.get("/api/v1/dashboard/current?data_source=real", headers=viewer_h).json()
         assert dash["has_messages"] is True
         assert dash["offline"] is False
-        assert dash["led_state"] == "NORMAL"
+        assert dash["led_state"] is None
+        assert dash["decoded_status"] == []
+        assert dash["gas_warming_up"] is False
+        assert dash["config"]["temp_alarm_min_c"] == 30.0
+        assert dash["config"]["temp_alarm_max_c"] == 35.0
         assert dash["latest_reading"]["mq4_trend_percent"] == 45.2
 
         hist = client.get("/api/v1/readings/history?data_source=real", headers=viewer_h).json()
         assert hist["count"] == 2
+        assert hist["reporting_interval_s"] == 60
+
+        summary = client.get("/api/v1/reports/summary?data_source=real&period=daily", headers=viewer_h).json()
+        assert summary["gas_trend_stats"]["unit"] == "%"
+        assert summary["gas_trend_stats"]["mq4_trend_percent"]["mean"] == 45.2
+        assert summary["gas_trend_stats"]["mq135_trend_percent"]["mean"] == 60.3
 
         csv_text = client.get("/api/v1/export/csv?data_source=real", headers=viewer_h).text
         csv_rows = list(csv.reader(io.StringIO(csv_text)))
         assert "mq4_trend_percent (%)" in csv_rows[0]
         assert "mq135_trend_percent (%)" in csv_rows[0]
+        assert "mq4_mv (relative_trend)" not in csv_rows[0]
+        assert "mq135_mv (relative_trend)" not in csv_rows[0]
         assert len(csv_rows) == 3
 
         status = client.get("/api/v1/device/status", headers=viewer_h).json()
