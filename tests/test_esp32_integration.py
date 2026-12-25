@@ -479,3 +479,34 @@ def test_overlapping_manual_poll_returns_409(tmp_path: Path):
             poller._poll_lock.release()
 
     asyncio.run(_run_conflict_check())
+
+
+def test_esp32_live_sensor_object_payload_schema(tmp_path: Path):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "temperature": 38.50,
+                "light": "green",
+                "min": 15,
+                "max": 40,
+                "sensor1": {"name": "MQ-4 (methane)", "value": 84.5, "unit": "%", "volts": 4.22},
+                "sensor2": {"name": "MQ-135 (air quality)", "value": 61.2, "unit": "%", "volts": 3.06},
+            },
+        )
+
+    settings = _make_settings(tmp_path)
+    poller = _mock_poller(settings, handler)
+    app = create_app(settings, esp32_poller=poller)
+    with TestClient(app) as client:
+        admin_h, _ = _setup_users_and_headers(client, settings.db_path)
+        res = client.post("/api/v1/device/poll", headers=admin_h)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        r = body["reading"]
+        assert r["reactor_temp"] == 38.5
+        assert r["temperature_valid"] is True
+        assert r["mq4_trend_percent"] == 84.5
+        assert r["mq135_trend_percent"] == 61.2
+        assert r["samples"] is None

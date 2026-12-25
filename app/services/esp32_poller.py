@@ -55,78 +55,88 @@ def serialize_reading_row(row: sqlite3.Row | dict[str, Any] | None) -> Optional[
     return item
 
 
+def _validate_temp_value(val: Any, field_name: str) -> Optional[float]:
+    if val is None:
+        return None
+    if not _is_strict_number(val):
+        raise PayloadValidationError("E_SCHEMA", f"Field '{field_name}' must be a number or null")
+    temp_val = float(val)
+    if temp_val < -20.0 or temp_val > 100.0:
+        raise PayloadValidationError(
+            "E_RANGE", f"Field '{field_name}' ({temp_val}) outside hard range [-20.0, 100.0]"
+        )
+    return temp_val
+
+
+def _validate_percent_value(val: Any, field_name: str) -> float:
+    if not _is_strict_number(val):
+        raise PayloadValidationError("E_SCHEMA", f"Field '{field_name}' must be a finite number")
+    pct = float(val)
+    if pct < 0.0 or pct > 100.0:
+        raise PayloadValidationError(
+            "E_RANGE", f"Field '{field_name}' ({pct}) outside range [0.0, 100.0]"
+        )
+    return pct
+
+
 def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
     """
-    Validate and map actual ESP32 GET /data JSON into internal reading structure.
+    Validate and map ESP32 GET /data JSON into internal reading structure.
 
-    Actual ESP32 payload:
-    {
-      "temperature_valid": true,
-      "temperature_c": 32.50,
-      "mq4_trend_percent": 45.2,
-      "mq135_trend_percent": 60.3,
-      "samples": 5
-    }
+    Supports both:
+    1) Compact schema: temperature_valid, temperature_c, mq4_trend_percent, mq135_trend_percent, samples
+    2) Live sensor-object schema: temperature, sensor1{value}, sensor2{value}
     """
     if not isinstance(raw, dict):
         raise PayloadValidationError("E_SCHEMA", "ESP32 /data payload must be a JSON object")
 
-    missing = [field for field in ESP32_REQUIRED_FIELDS if field not in raw]
-    if missing:
-        raise PayloadValidationError(
-            "E_SCHEMA", f"Missing required ESP32 fields: {', '.join(missing)}"
-        )
+    if "temperature" in raw and "sensor1" in raw and "sensor2" in raw:
+        temp_val = _validate_temp_value(raw["temperature"], "temperature")
+        s1 = raw["sensor1"]
+        s2 = raw["sensor2"]
+        if not isinstance(s1, dict) or "value" not in s1:
+            raise PayloadValidationError("E_SCHEMA", "Field 'sensor1.value' is required")
+        if not isinstance(s2, dict) or "value" not in s2:
+            raise PayloadValidationError("E_SCHEMA", "Field 'sensor2.value' is required")
 
-    temp_valid_raw = raw["temperature_valid"]
-    if not isinstance(temp_valid_raw, bool):
-        raise PayloadValidationError("E_SCHEMA", "Field 'temperature_valid' must be a boolean")
-
-    temp_raw = raw["temperature_c"]
-    if temp_raw is not None:
-        if not _is_strict_number(temp_raw):
-            raise PayloadValidationError("E_SCHEMA", "Field 'temperature_c' must be a number or null")
-        temp_val = float(temp_raw)
-        if temp_val < -20.0 or temp_val > 100.0:
-            raise PayloadValidationError(
-                "E_RANGE", f"Field 'temperature_c' ({temp_val}) outside hard range [-20.0, 100.0]"
-            )
-    else:
-        temp_val = None
-
-    if not temp_valid_raw or temp_val is None:
-        reactor_temp: Optional[float] = None
-        effective_temp_valid = False
-        status = STATUS_SENSOR_FAULT
-    else:
+        mq4_pct = _validate_percent_value(s1["value"], "sensor1.value")
+        mq135_pct = _validate_percent_value(s2["value"], "sensor2.value")
+        effective_temp_valid = temp_val is not None
         reactor_temp = temp_val
-        effective_temp_valid = True
-        status = 0
+        status = 0 if effective_temp_valid else STATUS_SENSOR_FAULT
+        samples_val: Optional[int] = None
+    else:
+        missing = [field for field in ESP32_REQUIRED_FIELDS if field not in raw]
+        if missing:
+            raise PayloadValidationError(
+                "E_SCHEMA", f"Missing required ESP32 fields: {', '.join(missing)}"
+            )
 
-    mq4_raw = raw["mq4_trend_percent"]
-    if not _is_strict_number(mq4_raw):
-        raise PayloadValidationError("E_SCHEMA", "Field 'mq4_trend_percent' must be a finite number")
-    mq4_pct = float(mq4_raw)
-    if mq4_pct < 0.0 or mq4_pct > 100.0:
-        raise PayloadValidationError(
-            "E_RANGE", f"Field 'mq4_trend_percent' ({mq4_pct}) outside range [0.0, 100.0]"
-        )
+        temp_valid_raw = raw["temperature_valid"]
+        if not isinstance(temp_valid_raw, bool):
+            raise PayloadValidationError("E_SCHEMA", "Field 'temperature_valid' must be a boolean")
 
-    mq135_raw = raw["mq135_trend_percent"]
-    if not _is_strict_number(mq135_raw):
-        raise PayloadValidationError("E_SCHEMA", "Field 'mq135_trend_percent' must be a finite number")
-    mq135_pct = float(mq135_raw)
-    if mq135_pct < 0.0 or mq135_pct > 100.0:
-        raise PayloadValidationError(
-            "E_RANGE", f"Field 'mq135_trend_percent' ({mq135_pct}) outside range [0.0, 100.0]"
-        )
+        temp_val = _validate_temp_value(raw["temperature_c"], "temperature_c")
+        if not temp_valid_raw or temp_val is None:
+            reactor_temp = None
+            effective_temp_valid = False
+            status = STATUS_SENSOR_FAULT
+        else:
+            reactor_temp = temp_val
+            effective_temp_valid = True
+            status = 0
 
-    samples_raw = raw["samples"]
-    if not _is_strict_int(samples_raw):
-        raise PayloadValidationError("E_SCHEMA", "Field 'samples' must be an integer")
-    if samples_raw < 0 or samples_raw > 1000:
-        raise PayloadValidationError(
-            "E_RANGE", f"Field 'samples' ({samples_raw}) outside range [0, 1000]"
-        )
+        mq4_pct = _validate_percent_value(raw["mq4_trend_percent"], "mq4_trend_percent")
+        mq135_pct = _validate_percent_value(raw["mq135_trend_percent"], "mq135_trend_percent")
+
+        samples_raw = raw["samples"]
+        if not _is_strict_int(samples_raw):
+            raise PayloadValidationError("E_SCHEMA", "Field 'samples' must be an integer")
+        if samples_raw < 0 or samples_raw > 1000:
+            raise PayloadValidationError(
+                "E_RANGE", f"Field 'samples' ({samples_raw}) outside range [0, 1000]"
+            )
+        samples_val = samples_raw
 
     return {
         "device_id": device_id,
@@ -139,7 +149,7 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
         "mq4_mv": None,
         "mq135_mv": None,
         "temperature_valid": effective_temp_valid,
-        "samples": samples_raw,
+        "samples": samples_val,
         "mq4_trend_percent": mq4_pct,
         "mq135_trend_percent": mq135_pct,
         "status": status,
