@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS readings (
     samples INTEGER,
     mq4_trend_percent REAL,
     mq135_trend_percent REAL,
+    mq4_volts REAL,
+    mq135_volts REAL,
     status INTEGER NOT NULL,
     UNIQUE(device_id, data_source, seq)
 );
@@ -138,6 +140,8 @@ def _migrate_readings_table(conn: sqlite3.Connection) -> None:
         ("samples", "INTEGER"),
         ("mq4_trend_percent", "REAL"),
         ("mq135_trend_percent", "REAL"),
+        ("mq4_volts", "REAL"),
+        ("mq135_volts", "REAL"),
     )
     for col_name, col_type in migrations:
         if col_name not in existing_cols:

@@ -101,6 +101,16 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
 
         mq4_pct = _validate_percent_value(s1["value"], "sensor1.value")
         mq135_pct = _validate_percent_value(s2["value"], "sensor2.value")
+        mq4_volts: Optional[float] = None
+        mq135_volts: Optional[float] = None
+        if "volts" in s1 and s1["volts"] is not None:
+            if not _is_strict_number(s1["volts"]):
+                raise PayloadValidationError("E_SCHEMA", "Field 'sensor1.volts' must be a finite number")
+            mq4_volts = float(s1["volts"])
+        if "volts" in s2 and s2["volts"] is not None:
+            if not _is_strict_number(s2["volts"]):
+                raise PayloadValidationError("E_SCHEMA", "Field 'sensor2.volts' must be a finite number")
+            mq135_volts = float(s2["volts"])
         effective_temp_valid = temp_val is not None
         reactor_temp = temp_val
         status = 0 if effective_temp_valid else STATUS_SENSOR_FAULT
@@ -128,6 +138,8 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
 
         mq4_pct = _validate_percent_value(raw["mq4_trend_percent"], "mq4_trend_percent")
         mq135_pct = _validate_percent_value(raw["mq135_trend_percent"], "mq135_trend_percent")
+        mq4_volts = None
+        mq135_volts = None
 
         samples_raw = raw["samples"]
         if not _is_strict_int(samples_raw):
@@ -152,6 +164,8 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
         "samples": samples_val,
         "mq4_trend_percent": mq4_pct,
         "mq135_trend_percent": mq135_pct,
+        "mq4_volts": mq4_volts,
+        "mq135_volts": mq135_volts,
         "status": status,
     }
 
@@ -186,8 +200,9 @@ def insert_polled_reading(
             INSERT INTO readings (
                 device_id, fw_version, seq, ts, received_at, effective_ts,
                 ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv,
-                temperature_valid, samples, mq4_trend_percent, mq135_trend_percent, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                temperature_valid, samples, mq4_trend_percent, mq135_trend_percent,
+                mq4_volts, mq135_volts, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 device_id,
@@ -206,6 +221,8 @@ def insert_polled_reading(
                 adapted["samples"],
                 adapted["mq4_trend_percent"],
                 adapted["mq135_trend_percent"],
+                adapted.get("mq4_volts"),
+                adapted.get("mq135_volts"),
                 adapted["status"],
             ),
         )

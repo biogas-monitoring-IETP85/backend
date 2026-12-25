@@ -482,18 +482,30 @@ def test_overlapping_manual_poll_returns_409(tmp_path: Path):
 
 
 def test_esp32_live_sensor_object_payload_schema(tmp_path: Path):
+    payloads = [
+        {
+            "temperature": 38.50,
+            "light": "green",
+            "min": 15,
+            "max": 40,
+            "sensor1": {"name": "MQ-4 (methane)", "value": 84.5, "unit": "%", "volts": 4.22},
+            "sensor2": {"name": "MQ-135 (air quality)", "value": 61.2, "unit": "%", "volts": 3.06},
+        },
+        {
+            "temperature": None,
+            "light": "red",
+            "min": 15,
+            "max": 40,
+            "sensor1": {"name": "MQ-4 (methane)", "value": 100.0, "unit": "%", "volts": 6.29},
+            "sensor2": {"name": "MQ-135 (air quality)", "value": 100.0, "unit": "%", "volts": 6.29},
+        },
+    ]
+    idx = {"i": 0}
+
     def handler(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "temperature": 38.50,
-                "light": "green",
-                "min": 15,
-                "max": 40,
-                "sensor1": {"name": "MQ-4 (methane)", "value": 84.5, "unit": "%", "volts": 4.22},
-                "sensor2": {"name": "MQ-135 (air quality)", "value": 61.2, "unit": "%", "volts": 3.06},
-            },
-        )
+        body = payloads[idx["i"]]
+        idx["i"] += 1
+        return httpx.Response(200, json=body)
 
     settings = _make_settings(tmp_path)
     poller = _mock_poller(settings, handler)
@@ -509,4 +521,14 @@ def test_esp32_live_sensor_object_payload_schema(tmp_path: Path):
         assert r["temperature_valid"] is True
         assert r["mq4_trend_percent"] == 84.5
         assert r["mq135_trend_percent"] == 61.2
+        assert r["mq4_volts"] == 4.22
+        assert r["mq135_volts"] == 3.06
         assert r["samples"] is None
+
+        # Null temperature in live schema maps to temperature_valid=False + SENSOR_FAULT
+        res2 = client.post("/api/v1/device/poll", headers=admin_h)
+        r2 = res2.json()["reading"]
+        assert r2["reactor_temp"] is None
+        assert r2["temperature_valid"] is False
+        assert r2["status"] == 1
+        assert r2["mq4_volts"] == 6.29

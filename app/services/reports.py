@@ -228,7 +228,8 @@ def export_readings_csv(
     sql = f"""
         SELECT device_id, fw_version, seq, ts, received_at, effective_ts,
                ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv,
-               temperature_valid, samples, mq4_trend_percent, mq135_trend_percent, status
+               temperature_valid, samples, mq4_trend_percent, mq135_trend_percent,
+               mq4_volts, mq135_volts, status
         FROM readings
         WHERE {' AND '.join(clauses)}
         ORDER BY effective_ts ASC, seq ASC
@@ -248,7 +249,9 @@ def export_readings_csv(
                 "temperature_valid",
                 "temperature_c (degC)",
                 "mq4_trend_percent (%)",
+                "mq4_volts (V)",
                 "mq135_trend_percent (%)",
+                "mq135_volts (V)",
                 "samples",
             ]
         )
@@ -265,7 +268,9 @@ def export_readings_csv(
                     tv_str,
                     row["reactor_temp"] if row["reactor_temp"] is not None else "",
                     row["mq4_trend_percent"] if row["mq4_trend_percent"] is not None else "",
+                    row["mq4_volts"] if row["mq4_volts"] is not None else "",
                     row["mq135_trend_percent"] if row["mq135_trend_percent"] is not None else "",
+                    row["mq135_volts"] if row["mq135_volts"] is not None else "",
                     row["samples"] if row["samples"] is not None else "",
                 ]
             )
