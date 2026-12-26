@@ -95,22 +95,22 @@ The backend polls the physical ESP32 HTTP server over the local Wi-Fi network at
 ### ESP32 Payload (`GET /data`)
 ```json
 {
-  "temperature_valid": true,
-  "temperature_c": 32.50,
-  "mq4_trend_percent": 45.2,
-  "mq135_trend_percent": 60.3,
-  "samples": 5
+  "temperature": 29.88,
+  "light": "green",
+  "min": 15,
+  "max": 40,
+  "sensor1": {"name": "MQ-4 (methane)", "value": 100.000, "unit": "%", "volts": 6.290},
+  "sensor2": {"name": "MQ-135 (air quality)", "value": 100.000, "unit": "%", "volts": 6.290}
 }
 ```
 
 ### Field Mapping
 | ESP32 Field | Stored DB / API Field | Unit / Notes |
 |---|---|---|
-| `temperature_valid` | `temperature_valid` | Boolean (`false` sets `reactor_temp=null` and `SENSOR_FAULT` bit) |
-| `temperature_c` | `reactor_temp` | `°C` (nullable) |
-| `mq4_trend_percent` | `mq4_trend_percent` | `%` normalized MQ-4 trend (not calibrated CH₄ concentration) |
-| `mq135_trend_percent` | `mq135_trend_percent` | `%` normalized MQ-135 trend (not calibrated gas / H₂S ppm) |
-| `samples` | `samples` | Integer median filter window count |
+| `temperature` | `reactor_temp` & `temperature_valid` | `°C` (`null` sets `temperature_valid=false` and `SENSOR_FAULT`) |
+| `min` / `max` | `esp32_temp_min` / `esp32_temp_max` | `°C` target band; automatically synced to `temp_alarm_min_c` / `temp_alarm_max_c` |
+| `sensor1.value` / `sensor1.volts` | `mq4_trend_percent` / `mq4_volts` | `%` normalized MQ-4 signal and module `V` (not calibrated CH₄) |
+| `sensor2.value` / `sensor2.volts` | `mq135_trend_percent` / `mq135_volts` | `%` normalized MQ-135 signal and module `V` (not calibrated gas / H₂S ppm) |
 
 The backend assigns `data_source="real"`, monotonic transactional `seq`, `ts=null`, `ts_source="unsynchronized"`, `received_at` / `effective_ts` in UTC, and uses the 60s ESP32 polling interval and `30.0–35.0 °C` default temperature limits. Physical LED state on the ESP32 (`30–35 °C` local green/red) is not remotely measured, so `dashboard/current?data_source=real` returns `led_state: null` and `decoded_status: []`, and `export/csv?data_source=real` exports only actual ESP32 fields (`temperature_valid`, `temperature_c (degC)`, `mq4_trend_percent (%)`, `mq135_trend_percent (%)`, `samples`).
 

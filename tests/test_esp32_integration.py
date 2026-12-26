@@ -523,7 +523,14 @@ def test_esp32_live_sensor_object_payload_schema(tmp_path: Path):
         assert r["mq135_trend_percent"] == 61.2
         assert r["mq4_volts"] == 4.22
         assert r["mq135_volts"] == 3.06
+        assert r["esp32_temp_min"] == 15.0
+        assert r["esp32_temp_max"] == 40.0
         assert r["samples"] is None
+
+        # Dashboard temperature limits automatically sync with ESP32 min/max (15-40 C)
+        dash = client.get("/api/v1/dashboard/current?data_source=real", headers=admin_h).json()
+        assert dash["config"]["temp_alarm_min_c"] == 15.0
+        assert dash["config"]["temp_alarm_max_c"] == 40.0
 
         # Null temperature in live schema maps to temperature_valid=False + SENSOR_FAULT
         res2 = client.post("/api/v1/device/poll", headers=admin_h)

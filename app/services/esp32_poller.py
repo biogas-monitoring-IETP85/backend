@@ -111,6 +111,22 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
             if not _is_strict_number(s2["volts"]):
                 raise PayloadValidationError("E_SCHEMA", "Field 'sensor2.volts' must be a finite number")
             mq135_volts = float(s2["volts"])
+        esp32_temp_min: Optional[float] = None
+        esp32_temp_max: Optional[float] = None
+        if "min" in raw and raw["min"] is not None:
+            if not _is_strict_number(raw["min"]):
+                raise PayloadValidationError("E_SCHEMA", "Field 'min' must be a finite number")
+            esp32_temp_min = float(raw["min"])
+        if "max" in raw and raw["max"] is not None:
+            if not _is_strict_number(raw["max"]):
+                raise PayloadValidationError("E_SCHEMA", "Field 'max' must be a finite number")
+            esp32_temp_max = float(raw["max"])
+        if (
+            esp32_temp_min is not None
+            and esp32_temp_max is not None
+            and esp32_temp_min > esp32_temp_max
+        ):
+            raise PayloadValidationError("E_RANGE", "Field 'min' cannot exceed 'max'")
         effective_temp_valid = temp_val is not None
         reactor_temp = temp_val
         status = 0 if effective_temp_valid else STATUS_SENSOR_FAULT
@@ -140,6 +156,8 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
         mq135_pct = _validate_percent_value(raw["mq135_trend_percent"], "mq135_trend_percent")
         mq4_volts = None
         mq135_volts = None
+        esp32_temp_min = None
+        esp32_temp_max = None
 
         samples_raw = raw["samples"]
         if not _is_strict_int(samples_raw):
@@ -166,6 +184,8 @@ def adapt_esp32_payload(raw: Any, device_id: str) -> dict[str, Any]:
         "mq135_trend_percent": mq135_pct,
         "mq4_volts": mq4_volts,
         "mq135_volts": mq135_volts,
+        "esp32_temp_min": esp32_temp_min,
+        "esp32_temp_max": esp32_temp_max,
         "status": status,
     }
 
@@ -201,8 +221,8 @@ def insert_polled_reading(
                 device_id, fw_version, seq, ts, received_at, effective_ts,
                 ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv,
                 temperature_valid, samples, mq4_trend_percent, mq135_trend_percent,
-                mq4_volts, mq135_volts, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                mq4_volts, mq135_volts, esp32_temp_min, esp32_temp_max, status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 device_id,
@@ -223,6 +243,8 @@ def insert_polled_reading(
                 adapted["mq135_trend_percent"],
                 adapted.get("mq4_volts"),
                 adapted.get("mq135_volts"),
+                adapted.get("esp32_temp_min"),
+                adapted.get("esp32_temp_max"),
                 adapted["status"],
             ),
         )
@@ -230,6 +252,16 @@ def insert_polled_reading(
     except Exception:
         conn.rollback()
         raise
+
+    if adapted.get("esp32_temp_min") is not None and adapted.get("esp32_temp_max") is not None:
+        update_config_values(
+            conn,
+            {
+                "temp_alarm_min_c": adapted["esp32_temp_min"],
+                "temp_alarm_max_c": adapted["esp32_temp_max"],
+            },
+            "esp32_firmware",
+        )
 
     row = conn.execute("SELECT * FROM readings WHERE id = ?", (cur.lastrowid,)).fetchone()
     evaluate_alerts_for_device(conn, "real", device_id, now_utc=dt, poller_offline=False)

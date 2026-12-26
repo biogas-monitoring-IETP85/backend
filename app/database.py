@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS readings (
     mq135_trend_percent REAL,
     mq4_volts REAL,
     mq135_volts REAL,
+    esp32_temp_min REAL,
+    esp32_temp_max REAL,
     status INTEGER NOT NULL,
     UNIQUE(device_id, data_source, seq)
 );
@@ -142,6 +144,8 @@ def _migrate_readings_table(conn: sqlite3.Connection) -> None:
         ("mq135_trend_percent", "REAL"),
         ("mq4_volts", "REAL"),
         ("mq135_volts", "REAL"),
+        ("esp32_temp_min", "REAL"),
+        ("esp32_temp_max", "REAL"),
     )
     for col_name, col_type in migrations:
         if col_name not in existing_cols:

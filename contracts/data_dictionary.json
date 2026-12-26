@@ -119,24 +119,47 @@
       "hard_min": 0.0,
       "hard_max": 100.0,
       "interpretation": "normalized_relative_gas_trend_only"
+    },
+    "mq4_volts": {
+      "type": "number",
+      "unit": "V",
+      "nullable": true
+    },
+    "mq135_volts": {
+      "type": "number",
+      "unit": "V",
+      "nullable": true
+    },
+    "esp32_temp_min": {
+      "type": "number",
+      "unit": "degC",
+      "nullable": true
+    },
+    "esp32_temp_max": {
+      "type": "number",
+      "unit": "degC",
+      "nullable": true
     }
   },
   "esp32_get_data_contract": {
     "endpoint": "GET /data",
     "poll_interval_s": 60,
-    "required_fields": [
-      "temperature_valid",
-      "temperature_c",
-      "mq4_trend_percent",
-      "mq135_trend_percent",
-      "samples"
+    "live_schema_fields": [
+      "temperature",
+      "light",
+      "min",
+      "max",
+      "sensor1",
+      "sensor2"
     ],
     "field_mapping": {
-      "temperature_valid": "temperature_valid",
-      "temperature_c": "reactor_temp",
-      "mq4_trend_percent": "mq4_trend_percent",
-      "mq135_trend_percent": "mq135_trend_percent",
-      "samples": "samples"
+      "temperature": "reactor_temp (null -> temperature_valid=false + SENSOR_FAULT)",
+      "min": "esp32_temp_min & temp_alarm_min_c",
+      "max": "esp32_temp_max & temp_alarm_max_c",
+      "sensor1.value": "mq4_trend_percent",
+      "sensor1.volts": "mq4_volts",
+      "sensor2.value": "mq135_trend_percent",
+      "sensor2.volts": "mq135_volts"
     }
   },
   "expected_units": {
