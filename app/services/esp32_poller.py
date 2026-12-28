@@ -197,10 +197,18 @@ def insert_polled_reading(
 ) -> dict[str, Any]:
     """
     Allocate monotonic sequence number in a transaction and persist an ESP32 reading.
+    Applies linear DS18B20 calibration (gain * raw + offset) when temp_cal_approved is true.
     """
     dt = now_dt or datetime.now(timezone.utc)
     now_iso = dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
     device_id = adapted["device_id"]
+    config = get_all_config(conn)
+
+    reactor_temp = adapted["reactor_temp"]
+    if reactor_temp is not None and bool(config.get("temp_cal_approved")):
+        gain = float(config["temp_cal_gain"]) if config.get("temp_cal_gain") is not None else 1.0
+        offset = float(config["temp_cal_offset"]) if config.get("temp_cal_offset") is not None else 0.0
+        reactor_temp = round(float(reactor_temp) * gain + offset, 2)
 
     # BEGIN IMMEDIATE acquires the SQLite write lock before computing MAX(seq) + 1
     conn.execute("BEGIN IMMEDIATE")
@@ -234,7 +242,7 @@ def insert_polled_reading(
                 "unsynchronized",
                 adapted["uptime_s"],
                 "real",
-                adapted["reactor_temp"],
+                reactor_temp,
                 None,
                 None,
                 1 if adapted["temperature_valid"] else 0,

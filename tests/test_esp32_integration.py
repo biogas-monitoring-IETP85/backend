@@ -539,3 +539,90 @@ def test_esp32_live_sensor_object_payload_schema(tmp_path: Path):
         assert r2["temperature_valid"] is False
         assert r2["status"] == 1
         assert r2["mq4_volts"] == 6.29
+
+
+def test_ds18b20_calibration_and_proposal_process_alerts(tmp_path: Path):
+    payloads = [
+        # Poll 1-3: below 25 C & saturated volts (> 5V) to test delayed_onset + gas_sensor_saturated + calibration
+        {
+            "temperature": 22.0,
+            "light": "green",
+            "min": 15,
+            "max": 40,
+            "sensor1": {"name": "MQ-4 (methane)", "value": 100.0, "unit": "%", "volts": 6.29},
+            "sensor2": {"name": "MQ-135 (air quality)", "value": 100.0, "unit": "%", "volts": 6.29},
+        },
+        {
+            "temperature": 22.0,
+            "light": "green",
+            "min": 15,
+            "max": 40,
+            "sensor1": {"name": "MQ-4 (methane)", "value": 100.0, "unit": "%", "volts": 6.29},
+            "sensor2": {"name": "MQ-135 (air quality)", "value": 100.0, "unit": "%", "volts": 6.29},
+        },
+        {
+            "temperature": 22.0,
+            "light": "green",
+            "min": 15,
+            "max": 40,
+            "sensor1": {"name": "MQ-4 (methane)", "value": 100.0, "unit": "%", "volts": 6.29},
+            "sensor2": {"name": "MQ-135 (air quality)", "value": 100.0, "unit": "%", "volts": 6.29},
+        },
+    ]
+    idx = {"i": 0}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        body = payloads[min(idx["i"], len(payloads) - 1)]
+        idx["i"] += 1
+        return httpx.Response(200, json=body)
+
+    settings = _make_settings(tmp_path)
+    poller = _mock_poller(settings, handler)
+    app = create_app(settings, esp32_poller=poller)
+    with TestClient(app) as client:
+        admin_h, _ = _setup_users_and_headers(client, settings.db_path)
+
+        # Unapproved calibration: raw temperature stored directly
+        r1 = client.post("/api/v1/device/poll", headers=admin_h).json()["reading"]
+        assert r1["reactor_temp"] == 22.0
+
+        # Approve DS18B20 water-bath linear calibration: 1.05 * 22.0 + 0.5 = 23.6
+        cfg_res = client.put(
+            "/api/v1/config",
+            headers=admin_h,
+            json={
+                "updated_by": "test_admin",
+                "updates": {
+                    "temp_cal_gain": 1.05,
+                    "temp_cal_offset": 0.5,
+                    "temp_cal_approved": True,
+                    "seeding_date": "2025-01-01T00:00:00Z",
+                    "stage_duration_days": 26,
+                },
+            },
+        )
+        assert cfg_res.status_code == 200
+
+        r2 = client.post("/api/v1/device/poll", headers=admin_h).json()["reading"]
+        assert r2["reactor_temp"] == 23.6
+
+        # Third poll completes 3-consecutive window for delayed_onset (<25C), gas_sensor_saturated (>5V), and failed_startup (Day 20+)
+        r3 = client.post("/api/v1/device/poll", headers=admin_h).json()["reading"]
+        assert r3["reactor_temp"] == 23.6
+
+        alerts = client.get("/api/v1/alerts?data_source=real", headers=admin_h).json()["alerts"]
+        active_types = {a["alert_type"] for a in alerts if a["status"] == "active"}
+        assert "delayed_onset" in active_types
+        assert "gas_sensor_saturated" in active_types
+        assert "failed_startup" in active_types
+
+        # Logging positive manual gas bag clears failed_startup on next poll/alert eval
+        man_res = client.post(
+            "/api/v1/manual-readings",
+            headers=admin_h,
+            json={"reading_type": "gas_bag_volume", "value": 4.8, "operator": "Lead"},
+        )
+        assert man_res.status_code == 201
+        alerts_after = client.get("/api/v1/alerts?data_source=real", headers=admin_h).json()["alerts"]
+        active_after = {a["alert_type"] for a in alerts_after if a["status"] == "active"}
+        assert "failed_startup" not in active_after
