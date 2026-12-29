@@ -23,13 +23,16 @@ from ..database import (
 from ..schemas import (
     ConfigUpdateRequest,
     DataSource,
+    DemoSource,
     DeviceConfigUpdateRequest,
     FeedEventCreate,
     LoginRequest,
     ManualReadingCreate,
     RegisterRequest,
+    SimulatedDemoRequest,
 )
 from ..services.alerts import evaluate_all_devices_offline_and_invalid, update_internet_lost_alert
+from ..services.demo import clear_demo_source, seed_replay_dataset, seed_simulated_scenario
 from ..services.analytics import (
     STATUS_WARMING_UP,
     compute_1h_temp_rate_of_change,
@@ -712,3 +715,35 @@ def update_device_config(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"config": updated, "status": poller.get_status()}
+
+
+@router.post("/demo/simulated", dependencies=[Depends(require_admin)])
+def load_simulated_demo(
+    payload: SimulatedDemoRequest,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    return seed_simulated_scenario(
+        conn,
+        scenario=payload.scenario,
+        count=payload.count,
+        replace=payload.replace,
+    )
+
+
+@router.post("/demo/replay", dependencies=[Depends(require_admin)])
+def load_replay_demo(
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        return seed_replay_dataset(conn, replace=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/demo/{data_source}", dependencies=[Depends(require_admin)])
+def reset_demo_mode(
+    data_source: DemoSource,
+    conn: sqlite3.Connection = Depends(get_db),
+) -> dict[str, Any]:
+    clear_demo_source(conn, data_source)
+    return {"ok": True, "data_source": data_source, "cleared": True}

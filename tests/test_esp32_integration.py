@@ -626,3 +626,57 @@ def test_ds18b20_calibration_and_proposal_process_alerts(tmp_path: Path):
         alerts_after = client.get("/api/v1/alerts?data_source=real", headers=admin_h).json()["alerts"]
         active_after = {a["alert_type"] for a in alerts_after if a["status"] == "active"}
         assert "failed_startup" not in active_after
+
+
+def test_in_app_demo_simulated_and_replay_controls_isolate_real_data(tmp_path: Path):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "temperature_valid": True,
+                "temperature_c": 33.0,
+                "mq4_trend_percent": 40.0,
+                "mq135_trend_percent": 50.0,
+                "samples": 5,
+            },
+        )
+
+    settings = _make_settings(tmp_path)
+    poller = _mock_poller(settings, handler)
+    app = create_app(settings, esp32_poller=poller)
+    with TestClient(app) as client:
+        admin_h, viewer_h = _setup_users_and_headers(client, settings.db_path)
+
+        # Seed one REAL ESP32 reading
+        assert client.post("/api/v1/device/poll", headers=admin_h).status_code == 200
+
+        # Viewer cannot trigger demo loads
+        assert (
+            client.post("/api/v1/demo/simulated", headers=viewer_h, json={"scenario": "normal"}).status_code
+            == 403
+        )
+        assert client.post("/api/v1/demo/replay", headers=viewer_h).status_code == 403
+
+        # Admin loads simulated overheating scenario
+        sim_res = client.post(
+            "/api/v1/demo/simulated",
+            headers=admin_h,
+            json={"scenario": "out_of_range", "count": 10},
+        )
+        assert sim_res.status_code == 200
+        assert sim_res.json()["inserted_count"] == 10
+        sim_dash = client.get("/api/v1/dashboard/current?data_source=simulated", headers=admin_h).json()
+        assert sim_dash["latest_reading"]["reactor_temp"] == 48.5
+
+        # Admin loads replay recorded batch
+        rep_res = client.post("/api/v1/demo/replay", headers=admin_h)
+        assert rep_res.status_code == 200
+        assert rep_res.json()["inserted_count"] >= 4
+        rep_hist = client.get("/api/v1/readings/history?data_source=replay", headers=admin_h).json()
+        assert len(rep_hist["readings"]) >= 4
+
+        # Demo clear rejects 'real' and preserves REAL readings when clearing 'simulated'
+        assert client.delete("/api/v1/demo/real", headers=admin_h).status_code == 422
+        assert client.delete("/api/v1/demo/simulated", headers=admin_h).status_code == 200
+        assert client.get("/api/v1/dashboard/current?data_source=simulated", headers=admin_h).json()["has_messages"] is False
+        assert client.get("/api/v1/dashboard/current?data_source=real", headers=admin_h).json()["latest_reading"]["reactor_temp"] == 33.0

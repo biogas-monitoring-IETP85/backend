@@ -7,6 +7,19 @@ from pydantic import BaseModel, Field
 
 
 DataSource = Literal["real", "simulated", "replay"]
+DemoSource = Literal["simulated", "replay"]
+
+
+class SimulatedDemoRequest(BaseModel):
+    scenario: Literal[
+        "normal",
+        "warmup",
+        "sensor_disconnect",
+        "dropout_backlog",
+        "out_of_range",
+    ] = "normal"
+    count: int = Field(default=36, ge=5, le=200)
+    replace: bool = True
 
 
 class FeedEventCreate(BaseModel):
