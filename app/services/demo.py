@@ -45,12 +45,27 @@ def _insert_validated_demo_batch(
     for raw in records:
         norm = validate_reading_payload(raw)
         effective_ts = norm["ts"] if norm["ts"] is not None else now_iso
+        mq4_volts = round(norm["mq4_mv"] / 1000.0, 3) if norm["mq4_mv"] is not None else None
+        mq135_volts = round(norm["mq135_mv"] / 1000.0, 3) if norm["mq135_mv"] is not None else None
+        mq4_pct = (
+            round(min(100.0, max(0.0, (mq4_volts / 5.0) * 100.0)), 1)
+            if mq4_volts is not None
+            else None
+        )
+        mq135_pct = (
+            round(min(100.0, max(0.0, (mq135_volts / 5.0) * 100.0)), 1)
+            if mq135_volts is not None
+            else None
+        )
+        temp_valid = 1 if norm["reactor_temp"] is not None else 0
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO readings (
                 device_id, fw_version, seq, ts, received_at, effective_ts,
-                ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ts_source, uptime_s, data_source, reactor_temp, mq4_mv, mq135_mv,
+                temperature_valid, mq4_trend_percent, mq135_trend_percent, mq4_volts, mq135_volts,
+                status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 norm["device_id"],
@@ -65,6 +80,11 @@ def _insert_validated_demo_batch(
                 norm["reactor_temp"],
                 norm["mq4_mv"],
                 norm["mq135_mv"],
+                temp_valid,
+                mq4_pct,
+                mq135_pct,
+                mq4_volts,
+                mq135_volts,
                 norm["status"],
             ),
         )

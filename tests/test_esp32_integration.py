@@ -667,6 +667,10 @@ def test_in_app_demo_simulated_and_replay_controls_isolate_real_data(tmp_path: P
         assert sim_res.json()["inserted_count"] == 10
         sim_dash = client.get("/api/v1/dashboard/current?data_source=simulated", headers=admin_h).json()
         assert sim_dash["latest_reading"]["reactor_temp"] == 48.5
+        assert sim_dash["latest_reading"]["mq4_trend_percent"] == 30.0
+        assert sim_dash["latest_reading"]["mq4_volts"] == 1.5
+        assert sim_dash["latest_reading"]["mq135_trend_percent"] == 19.0
+        assert sim_dash["latest_reading"]["mq135_volts"] == 0.95
 
         # Admin loads replay recorded batch
         rep_res = client.post("/api/v1/demo/replay", headers=admin_h)
