@@ -30,6 +30,7 @@ def auth_ctx(tmp_path: Path):
     settings.auth_secret = "unit-test-signing-secret-0123456789abcdef"
     settings.daily_backup_enabled = False
     settings.internet_check_enabled = False
+    settings.esp32_poll_enabled = False
 
     init_db(settings.db_path)
     app = create_app(settings)
@@ -311,6 +312,7 @@ def _make_bootstrap_settings(tmp_path: Path, email: str = "", password: str = ""
     settings.auth_secret = "unit-test-signing-secret-0123456789abcdef"
     settings.daily_backup_enabled = False
     settings.internet_check_enabled = False
+    settings.esp32_poll_enabled = False
     settings.initial_admin_email = email
     settings.initial_admin_password = password
     return settings

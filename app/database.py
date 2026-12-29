@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS readings (
     reactor_temp REAL,
     mq4_mv REAL,
     mq135_mv REAL,
+    temperature_valid INTEGER,
+    samples INTEGER,
+    mq4_trend_percent REAL,
+    mq135_trend_percent REAL,
+    mq4_volts REAL,
+    mq135_volts REAL,
+    esp32_temp_min REAL,
+    esp32_temp_max REAL,
     status INTEGER NOT NULL,
     UNIQUE(device_id, data_source, seq)
 );
@@ -124,10 +132,31 @@ def get_connection(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_readings_table(conn: sqlite3.Connection) -> None:
+    """Backward-compatible migration adding ESP32 firmware columns to existing readings tables."""
+    existing_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(readings)").fetchall()
+    }
+    migrations = (
+        ("temperature_valid", "INTEGER"),
+        ("samples", "INTEGER"),
+        ("mq4_trend_percent", "REAL"),
+        ("mq135_trend_percent", "REAL"),
+        ("mq4_volts", "REAL"),
+        ("mq135_volts", "REAL"),
+        ("esp32_temp_min", "REAL"),
+        ("esp32_temp_max", "REAL"),
+    )
+    for col_name, col_type in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE readings ADD COLUMN {col_name} {col_type}")
+
+
 def init_db(db_path: Path) -> None:
     conn = get_connection(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        _migrate_readings_table(conn)
         _seed_default_config(conn)
         conn.commit()
     finally:
@@ -145,9 +174,9 @@ def _seed_default_config(conn: sqlite3.Connection) -> None:
         "sensor_fault_consecutive": defaults["sensor_fault_consecutive"],
         "temp_out_of_range_consecutive": defaults["temp_out_of_range_consecutive"],
         "invalid_msg_threshold_per_hour": defaults["invalid_msg_threshold_per_hour"],
-        # Process limits remain null until confirmed by Chemical Engineering
-        "temp_alarm_min_c": None,
-        "temp_alarm_max_c": None,
+        # Default temperature band matches ESP32 firmware (30.0 - 35.0 degC)
+        "temp_alarm_min_c": 30.0,
+        "temp_alarm_max_c": 35.0,
         "temp_rate_limit_c_per_h": None,
         "seeding_date": None,
         "stage_name": "starter",

@@ -7,6 +7,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS_DIR = BACKEND_ROOT / "contracts"
@@ -25,6 +26,39 @@ def _load_dotenv_if_present() -> None:
             continue
         key, val = line.split("=", 1)
         os.environ.setdefault(key.strip(), val.strip())
+
+
+def normalize_esp32_base_url(raw_url: str) -> str:
+    """Normalize an ESP32 base URL without trailing slash or duplicate /data suffix."""
+    cleaned = (raw_url or "").strip().rstrip("/")
+    if cleaned.lower().endswith("/data"):
+        cleaned = cleaned[:-5].rstrip("/")
+    return cleaned
+
+
+def validate_esp32_base_url(raw_url: str) -> str:
+    """Validate and normalize an ESP32 HTTP(S) base URL."""
+    cleaned = normalize_esp32_base_url(raw_url)
+    if not cleaned:
+        raise ValueError("ESP32 URL cannot be empty.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("ESP32 URL must be a valid http:// or https:// URL (e.g. http://192.168.1.105).")
+    if parsed.username or parsed.password:
+        raise ValueError("ESP32 URL must not include embedded credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("ESP32 URL must not include query parameters or fragments.")
+    if parsed.path not in ("", "/"):
+        raise ValueError("ESP32 URL should be the device base address (e.g. http://192.168.1.105), without extra paths.")
+    return cleaned
+
+
+def build_esp32_data_url(base_url: str) -> str:
+    """Build the final /data endpoint URL without duplicating path segments."""
+    normalized = normalize_esp32_base_url(base_url)
+    if not normalized:
+        return ""
+    return f"{normalized}/data"
 
 
 @lru_cache(maxsize=1)
@@ -70,6 +104,25 @@ class Settings:
             os.environ.get("BIOGAS_DAILY_BACKUP_ENABLED", "true").lower() == "true"
         )
         self.max_backups: int = int(os.environ.get("BIOGAS_MAX_BACKUPS", "30"))
+
+        # Physical ESP32 HTTP polling configuration
+        self.esp32_poll_enabled: bool = (
+            os.environ.get("BIOGAS_ESP32_POLL_ENABLED", "true").strip().lower()
+            in ("true", "1", "yes")
+        )
+        self.esp32_url: str = normalize_esp32_base_url(
+            os.environ.get("BIOGAS_ESP32_URL", "http://192.168.1.105")
+        )
+        self.esp32_device_id: str = (
+            os.environ.get("BIOGAS_ESP32_DEVICE_ID", "DIG-01").strip() or "DIG-01"
+        )
+        self.esp32_poll_interval_s: int = max(
+            5, int(os.environ.get("BIOGAS_ESP32_POLL_INTERVAL_S", "60"))
+        )
+        self.esp32_timeout_s: float = max(
+            1.0, float(os.environ.get("BIOGAS_ESP32_TIMEOUT_S", "5"))
+        )
+
         self.auth_secret: str = os.environ.get("BIOGAS_AUTH_SECRET", "").strip()
         self.session_ttl_hours: int = int(os.environ.get("BIOGAS_SESSION_TTL_HOURS", "24"))
         self.initial_admin_email: str = os.environ.get("BIOGAS_INITIAL_ADMIN_EMAIL", "").strip()

@@ -15,6 +15,7 @@ from .api.routes import router as api_router
 from .config import Settings, get_settings
 from .database import create_backup, daily_backup_exists_for_date, init_db
 from .services.auth import bootstrap_initial_admin
+from .services.esp32_poller import ESP32Poller
 
 
 async def _daily_backup_loop(settings: Settings) -> None:
@@ -39,19 +40,26 @@ async def _daily_backup_loop(settings: Settings) -> None:
         await asyncio.sleep(3600)
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    settings: Optional[Settings] = None,
+    esp32_poller: Optional[ESP32Poller] = None,
+) -> FastAPI:
     cfg = settings or get_settings()
+    poller = esp32_poller or ESP32Poller(cfg)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         init_db(cfg.db_path)
         bootstrap_initial_admin(cfg)
+        poller.load_persisted_config()
+        poller.start()
         task = None
         if cfg.daily_backup_enabled:
             task = asyncio.create_task(_daily_backup_loop(cfg))
         try:
             yield
         finally:
+            await poller.stop()
             if task is not None:
                 task.cancel()
 
@@ -64,6 +72,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         openapi_url="/openapi.json" if cfg.docs_enabled else None,
     )
     app.state.settings = cfg
+    app.state.esp32_poller = poller
 
     # Cookie/session auth is not yet enabled; keep allow_credentials=False for now
     # and re-evaluate alongside explicit non-wildcard origins in the auth phase.

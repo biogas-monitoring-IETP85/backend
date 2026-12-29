@@ -23,6 +23,7 @@ from ..database import (
 from ..schemas import (
     ConfigUpdateRequest,
     DataSource,
+    DeviceConfigUpdateRequest,
     FeedEventCreate,
     LoginRequest,
     ManualReadingCreate,
@@ -55,6 +56,7 @@ from ..services.auth import (
     require_admin,
     revoke_token,
 )
+from ..services.esp32_poller import ESP32Poller, PollInProgressError, serialize_reading_row
 from ..services.ingestion import AuthError, ingest_readings
 from ..services.reports import build_summary_report, build_test_run_report, export_readings_csv
 from ..services.validation import PayloadValidationError
@@ -197,6 +199,40 @@ async def post_readings(
         )
 
 
+def _offline_polled_devices(request: Request, data_source: str) -> set[str]:
+    poller: Optional[ESP32Poller] = getattr(request.app.state, "esp32_poller", None)
+    if (
+        data_source == "real"
+        and poller is not None
+        and poller.polling_enabled
+        and poller.connection_status == "OFFLINE"
+    ):
+        return {poller.device_id}
+    return set()
+
+
+def _effective_reporting_interval_s(
+    request: Request,
+    data_source: str,
+    config: dict[str, Any],
+    readings: Optional[list[dict[str, Any]]] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> int:
+    poller: Optional[ESP32Poller] = getattr(request.app.state, "esp32_poller", None)
+    if data_source == "real" and poller is not None:
+        has_esp32_http_rows = bool(
+            readings and any(r.get("fw_version") == "esp32-http-1.0" for r in readings)
+        )
+        if not has_esp32_http_rows and conn is not None:
+            row = conn.execute(
+                "SELECT 1 FROM readings WHERE data_source = 'real' AND fw_version = 'esp32-http-1.0' LIMIT 1"
+            ).fetchone()
+            has_esp32_http_rows = row is not None
+        if poller.polling_enabled or has_esp32_http_rows:
+            return int(poller.poll_interval_seconds)
+    return int(config.get("reporting_interval_s") or 300)
+
+
 @router.get("/dashboard/current", dependencies=[Depends(get_current_user)])
 def get_dashboard_current(
     request: Request,
@@ -206,13 +242,16 @@ def get_dashboard_current(
 ) -> dict[str, Any]:
     settings: Settings = request.app.state.settings
     now_utc = datetime.now(timezone.utc)
-    evaluate_all_devices_offline_and_invalid(conn, data_source, now_utc=now_utc)
+    poller: Optional[ESP32Poller] = getattr(request.app.state, "esp32_poller", None)
+    offline_polled = _offline_polled_devices(request, data_source)
+    evaluate_all_devices_offline_and_invalid(
+        conn, data_source, now_utc=now_utc, offline_devices=offline_polled
+    )
     internet_ok = _check_internet(settings)
     if internet_ok is not None:
         update_internet_lost_alert(conn, internet_ok, data_source=data_source)
 
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
     offline_mult = int(config.get("offline_intervals_threshold") or 3)
 
     if device_id:
@@ -236,8 +275,12 @@ def get_dashboard_current(
             (data_source,),
         ).fetchone()
 
-    latest = dict(latest_row) if latest_row else None
-    active_device = latest["device_id"] if latest else (device_id or "DIG-01")
+    latest = serialize_reading_row(latest_row)
+    active_device = (
+        latest["device_id"]
+        if latest
+        else (device_id or (poller.device_id if poller is not None else "DIG-01"))
+    )
 
     # Fetch recent readings for 6h trend & 1h RoC
     history_rows = conn.execute(
@@ -248,7 +291,8 @@ def get_dashboard_current(
         """,
         (data_source, active_device),
     ).fetchall()
-    history = [dict(r) for r in history_rows]
+    history = [serialize_reading_row(r) for r in history_rows if r is not None]
+    reporting_s = _effective_reporting_interval_s(request, data_source, config, history)
 
     offline = True
     last_message_age_s: Optional[int] = None
@@ -256,6 +300,16 @@ def get_dashboard_current(
         rx_dt = parse_utc(latest["received_at"])
         last_message_age_s = max(0, int((now_utc - rx_dt).total_seconds()))
         offline = last_message_age_s > (reporting_s * offline_mult)
+        if active_device in offline_polled:
+            offline = True
+        elif (
+            data_source == "real"
+            and poller is not None
+            and poller.polling_enabled
+            and active_device == poller.device_id
+            and poller.connection_status == "ONLINE"
+        ):
+            offline = False
 
     active_alerts = [
         dict(r)
@@ -274,12 +328,14 @@ def get_dashboard_current(
         for a in active_alerts
     )
 
-    decoded_bits = decode_status_bits(latest["status"]) if latest else []
-    warming_up = bool(latest and (latest["status"] & STATUS_WARMING_UP) != 0)
+    is_real_esp32 = data_source == "real"
+    decoded_bits = [] if is_real_esp32 else (decode_status_bits(latest["status"]) if latest else [])
+    warming_up = False if is_real_esp32 else bool(latest and (latest["status"] & STATUS_WARMING_UP) != 0)
+    # Physical LED on the ESP32 is driven locally (30-35 C) and not remotely measured
     led_state = (
-        compute_led_state(latest["status"], offline, has_critical_alert)
-        if latest
-        else "WARNING"
+        None
+        if is_real_esp32
+        else (compute_led_state(latest["status"], offline, has_critical_alert) if latest else "WARNING")
     )
 
     latest_feed = conn.execute(
@@ -321,6 +377,7 @@ def get_dashboard_current(
 
 @router.get("/readings/history", dependencies=[Depends(get_current_user)])
 def get_readings_history(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
     end: Optional[str] = Query(default=None),
@@ -349,9 +406,9 @@ def get_readings_history(
         """,
         (*params, limit),
     ).fetchall()
-    readings = [dict(r) for r in rows]
+    readings = [serialize_reading_row(r) for r in rows if r is not None]
     config = get_all_config(conn)
-    reporting_s = int(config.get("reporting_interval_s") or 300)
+    reporting_s = _effective_reporting_interval_s(request, data_source, config, readings)
     gaps = detect_gaps(readings, reporting_s)
 
     return {
@@ -365,11 +422,14 @@ def get_readings_history(
 
 @router.get("/alerts", dependencies=[Depends(get_current_user)])
 def get_alerts(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     include_cleared: bool = Query(default=True),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    evaluate_all_devices_offline_and_invalid(conn, data_source)
+    evaluate_all_devices_offline_and_invalid(
+        conn, data_source, offline_devices=_offline_polled_devices(request, data_source)
+    )
     if include_cleared:
         rows = conn.execute(
             "SELECT * FROM alerts WHERE data_source = ? ORDER BY start_time DESC, id DESC",
@@ -501,22 +561,40 @@ def put_configuration(
 
 @router.get("/reports/summary", dependencies=[Depends(get_current_user)])
 def get_summary_report(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     period: str = Query(default="daily", pattern="^(daily|weekly)$"),
     date: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    return build_summary_report(conn, data_source, period=period, anchor_date=date)
+    config = get_all_config(conn)
+    effective_s = _effective_reporting_interval_s(request, data_source, config, conn=conn)
+    return build_summary_report(
+        conn,
+        data_source,
+        period=period,
+        anchor_date=date,
+        reporting_interval_s_override=effective_s,
+    )
 
 
 @router.get("/reports/test-run", dependencies=[Depends(get_current_user)])
 def get_test_run_report(
+    request: Request,
     data_source: DataSource = Query(default="real"),
     start: Optional[str] = Query(default=None),
     end: Optional[str] = Query(default=None),
     conn: sqlite3.Connection = Depends(get_db),
 ) -> dict[str, Any]:
-    return build_test_run_report(conn, data_source, start_iso=start, end_iso=end)
+    config = get_all_config(conn)
+    effective_s = _effective_reporting_interval_s(request, data_source, config, conn=conn)
+    return build_test_run_report(
+        conn,
+        data_source,
+        start_iso=start,
+        end_iso=end,
+        reporting_interval_s_override=effective_s,
+    )
 
 
 @router.get("/export/csv", dependencies=[Depends(get_current_user)])
@@ -584,3 +662,53 @@ def trigger_restore(
         status_code=200,
         content={"status": "restored", "backup_file": target.name, "integrity_verified": True},
     )
+
+
+def _get_poller(request: Request) -> ESP32Poller:
+    poller: Optional[ESP32Poller] = getattr(request.app.state, "esp32_poller", None)
+    if poller is None:
+        raise HTTPException(status_code=503, detail="ESP32 poller service is unavailable.")
+    return poller
+
+
+@router.get("/device/status", dependencies=[Depends(get_current_user)])
+def get_device_status(request: Request) -> dict[str, Any]:
+    return _get_poller(request).get_status()
+
+
+@router.post("/device/poll")
+async def trigger_device_poll(
+    request: Request,
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    poller = _get_poller(request)
+    try:
+        return await poller.poll_once(trigger="manual", fail_if_busy=True)
+    except PollInProgressError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/device/config", dependencies=[Depends(get_current_user)])
+def get_device_config(request: Request) -> dict[str, Any]:
+    return _get_poller(request).get_config()
+
+
+@router.put("/device/config")
+def update_device_config(
+    payload: DeviceConfigUpdateRequest,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    poller = _get_poller(request)
+    try:
+        updated = poller.update_config(
+            updated_by=admin["email"],
+            esp32_url=payload.esp32_url,
+            polling_enabled=payload.polling_enabled,
+            poll_interval_seconds=payload.poll_interval_seconds,
+            timeout_seconds=payload.timeout_seconds,
+            device_id=payload.device_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"config": updated, "status": poller.get_status()}

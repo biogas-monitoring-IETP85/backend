@@ -87,3 +87,35 @@ All dashboard/analytics/report/export endpoints require `Authorization: Bearer <
   Downloads CSV with explicit `data_source` column and unit headers in every row.
 - `GET /api/v1/backups`, `POST /api/v1/backups`, & `POST /api/v1/backups/restore` *(Admin only)*
   Lists verified SQLite backups, creates a new verified backup, or validates and restores an existing `.db` backup file.
+
+## 4. Physical ESP32 HTTP Polling Integration (`GET /data`)
+
+The backend polls the physical ESP32 HTTP server over the local Wi-Fi network at `http://<esp32-ip>/data` (default every 60s, timeout 5s, no `X-API-Key` required from the ESP32).
+
+### ESP32 Payload (`GET /data`)
+```json
+{
+  "temperature": 29.88,
+  "light": "green",
+  "min": 15,
+  "max": 40,
+  "sensor1": {"name": "MQ-4 (methane)", "value": 100.000, "unit": "%", "volts": 6.290},
+  "sensor2": {"name": "MQ-135 (air quality)", "value": 100.000, "unit": "%", "volts": 6.290}
+}
+```
+
+### Field Mapping
+| ESP32 Field | Stored DB / API Field | Unit / Notes |
+|---|---|---|
+| `temperature` | `reactor_temp` & `temperature_valid` | `°C` (`null` sets `temperature_valid=false` and `SENSOR_FAULT`) |
+| `min` / `max` | `esp32_temp_min` / `esp32_temp_max` | `°C` target band; automatically synced to `temp_alarm_min_c` / `temp_alarm_max_c` |
+| `sensor1.value` / `sensor1.volts` | `mq4_trend_percent` / `mq4_volts` | `%` normalized MQ-4 signal and module `V` (not calibrated CH₄) |
+| `sensor2.value` / `sensor2.volts` | `mq135_trend_percent` / `mq135_volts` | `%` normalized MQ-135 signal and module `V` (not calibrated gas / H₂S ppm) |
+
+The backend assigns `data_source="real"`, monotonic transactional `seq`, `ts=null`, `ts_source="unsynchronized"`, `received_at` / `effective_ts` in UTC, and uses the 60s ESP32 polling interval and `30.0–35.0 °C` default temperature limits. Physical LED state on the ESP32 (`30–35 °C` local green/red) is not remotely measured, so `dashboard/current?data_source=real` returns `led_state: null` and `decoded_status: []`, and `export/csv?data_source=real` exports only actual ESP32 fields (`temperature_valid`, `temperature_c (degC)`, `mq4_trend_percent (%)`, `mq135_trend_percent (%)`, `samples`).
+
+### Device Management Endpoints
+- `GET /api/v1/device/status` *(Viewer | Admin)* — Returns runtime ESP32 connection state (`CONNECTING`, `ONLINE`, `OFFLINE`, `WAITING_FOR_FIRST_READING`, `SENSOR_FAULT`), `connected`, `temperature_valid`, `sensor_fault`, `last_successful_poll`, `last_failed_poll`, `last_error`, and `poll_interval_seconds`.
+- `POST /api/v1/device/poll` *(Admin only)* — Triggers an immediate non-overlapping ESP32 poll (`409 Conflict` if a poll is already running).
+- `GET /api/v1/device/config` *(Viewer | Admin)* — Returns current `device_id`, `esp32_url`, `data_endpoint`, `polling_enabled`, `poll_interval_seconds`, and `timeout_seconds` (never exposes secrets).
+- `PUT /api/v1/device/config` *(Admin only)* — Validates and updates the ESP32 URL/IP and polling settings, persists them in SQLite `configuration`, and applies them immediately to the background poller.

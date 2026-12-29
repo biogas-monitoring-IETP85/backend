@@ -167,7 +167,7 @@ def compute_1h_temp_rate_of_change(
         return {"available": False, "rate_c_per_hour": None, "reason": "No valid reading 1 hour earlier"}
 
     # Verify continuity (no gap > 2 * reporting_interval_s between best_idx and latest)
-    max_gap_s = max(reporting_interval_s * 2.0, 600.0)
+    max_gap_s = max(reporting_interval_s * 2.0, 180.0)
     prev_dt = parse_utc(readings[best_idx]["effective_ts"])
     for r in readings[best_idx + 1 :]:
         if r.get("reactor_temp") is None:
