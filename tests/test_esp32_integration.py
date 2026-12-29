@@ -680,3 +680,38 @@ def test_in_app_demo_simulated_and_replay_controls_isolate_real_data(tmp_path: P
         assert client.delete("/api/v1/demo/simulated", headers=admin_h).status_code == 200
         assert client.get("/api/v1/dashboard/current?data_source=simulated", headers=admin_h).json()["has_messages"] is False
         assert client.get("/api/v1/dashboard/current?data_source=real", headers=admin_h).json()["latest_reading"]["reactor_temp"] == 33.0
+
+
+def test_enable_polling_via_put_device_config_from_disabled_state(tmp_path: Path):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "temperature_valid": True,
+                "temperature_c": 31.0,
+                "mq4_trend_percent": 35.0,
+                "mq135_trend_percent": 45.0,
+                "samples": 5,
+            },
+        )
+
+    settings = _make_settings(tmp_path, esp32_poll_enabled=False)
+    poller = _mock_poller(settings, handler)
+    app = create_app(settings, esp32_poller=poller)
+    with TestClient(app) as client:
+        admin_h, _ = _setup_users_and_headers(client, settings.db_path)
+        res = client.put(
+            "/api/v1/device/config",
+            headers=admin_h,
+            json={
+                "esp32_url": "http://10.28.95.221",
+                "device_id": "DIG-01",
+                "poll_interval_seconds": 60,
+                "timeout_seconds": 5,
+                "polling_enabled": True,
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["config"]["esp32_url"] == "http://10.28.95.221"
+        assert body["config"]["polling_enabled"] is True

@@ -697,7 +697,7 @@ def get_device_config(request: Request) -> dict[str, Any]:
 
 
 @router.put("/device/config")
-def update_device_config(
+async def update_device_config(
     payload: DeviceConfigUpdateRequest,
     request: Request,
     admin: dict[str, Any] = Depends(require_admin),
